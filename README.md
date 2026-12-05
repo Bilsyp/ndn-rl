@@ -28,10 +28,22 @@ ndn-rl/
 Folder yang dibuat script saat jalan dan **tidak** di-commit: `logs/` (log training,
 hasil eval, log inference) dan `traces_folder/` (trace Mahimahi untuk training/eval).
 
+## Dependency
+
+Python **3.11** (lihat `.python-version`; `pandas` 3 dan `numpy` 2.4 butuh >= 3.11).
+
+| File | Isi | Dipakai untuk |
+|---|---|---|
+| `requirements.txt` | `pip freeze` lengkap dari mesin training, termasuk `torch==2.14.1+cpu` (lewat `--extra-index-url` PyTorch) | Training, eval, export ONNX; mereproduksi lingkungan persis |
+| `requirements-server.txt` | `fastapi`, `uvicorn`, `onnxruntime`, `numpy`, `pydantic`, `starlette` dengan versi yang sama | VM inference server saja |
+
+`requirements.txt` juga memuat paket yang tidak di-import kode repo ini (mis. `playwright`,
+`opencv-python`, `pygame-ce`, `ale-py`) karena berasal dari freeze lingkungan yang sama.
+
 ## Inference server
 
 ```bash
-pip install fastapi uvicorn onnxruntime numpy pydantic
+pip install -r requirements-server.txt   # ringan: tanpa torch / stable-baselines3
 python server/inference_server.py
 ```
 
@@ -53,7 +65,7 @@ Script training memakai path **relatif terhadap folder kerja** (`./traces_folder
 `./models`, `./logs`), jadi jalankan dari root repo:
 
 ```bash
-pip install numpy pandas gymnasium matplotlib stable-baselines3 torch onnxruntime
+pip install -r requirements.txt   # lingkungan lengkap (torch CPU dari index PyTorch)
 python training/ModelV42.py all --variants gov pure --seeds 42 43 44
 ```
 
