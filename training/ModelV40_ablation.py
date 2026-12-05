@@ -36,10 +36,10 @@ MULTI-SEED (3 ronde):
     berubah antar ronde hanya keacakan training-nya.
 
 Cara pakai:
-  python ModelV40_ablation.py                           # train yang belum ada + evaluasi
-  python ModelV40_ablation.py --seeds 42 43 44          # pilih seed sendiri
-  python ModelV40_ablation.py --stage eval              # evaluasi saja
-  python ModelV40_ablation.py --force                   # latih ulang semua seed
+  python training/ModelV40_ablation.py                           # train yang belum ada + evaluasi
+  python training/ModelV40_ablation.py --seeds 42 43 44          # pilih seed sendiri
+  python training/ModelV40_ablation.py --stage eval              # evaluasi saja
+  python training/ModelV40_ablation.py --force                   # latih ulang semua seed
 =============================================================================
 """
 

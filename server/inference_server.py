@@ -29,7 +29,7 @@ Konfigurasi lewat environment variable:
   NDN_RL_ALLOW_UNVERIFIED=1  tetap muat model yang verifikasi ONNX-nya MISMATCH
 
 Jalan:
-  python ndn-rl-inference-server.py
+  python server/inference_server.py        # dari root repo
 """
 
 import json
@@ -50,8 +50,8 @@ from pydantic import BaseModel, Field
 # =============================================================================
 # PATH & KONFIG
 # =============================================================================
-_here = Path(__file__).resolve()
-ROOT_DIR = next((p for p in _here.parents if p.name == "ndn-rl"), _here.parent)
+# server/inference_server.py -> root repo = satu level di atas folder server/
+ROOT_DIR = Path(__file__).resolve().parents[1]
 
 MODELS_DIR = Path(os.getenv("NDN_RL_MODELS_DIR", ROOT_DIR / "models" / "v42" / "deploy"))
 MODEL_ALLOWLIST = [m.strip() for m in os.getenv("NDN_RL_MODELS", "v42_gov_s42,v42_pure_s42").split(",") if m.strip()]

@@ -27,9 +27,9 @@ Perubahan V41b -> V41c (berdasarkan hasil eval V41b, seed 42):
   tetap kebanding dengan V40/V41/V41b.
 
 Cara jalan:
-    python ModelV41c.py --seed 42
-    python ModelV41c.py --seed 43
-    python ModelV41c.py --seed 44
+    python training/ModelV41c.py --seed 42
+    python training/ModelV41c.py --seed 43
+    python training/ModelV41c.py --seed 44
 
 -----------------------------------------------------------------------------
 Catatan V41b (tetap berlaku kecuali disebut di atas):

@@ -1,46 +1,54 @@
 """
-ModelV42b — V42 dilatih di level NATIVE trace (peak 5.1 Mbps, tanpa rescale mean)
+ModelV42 — Ablation harness di atas V41c: PPO+Gov vs PPO-Murni (+ export ONNX)
 =============================================================================
-Basis V42b = V42 PERSIS (obs, link, estimator EWMA, reward, governor V41c,
-hyperparameter PPO, harness ablation, export ONNX). Yang berubah cuma satu hal:
+Basis V42 = V41c PERSIS (obs, link, estimator EWMA, reward, governor V41c,
+hyperparameter PPO). Yang baru hanya "harness" untuk ablation & deploy:
 
-  LEVEL BANDWIDTH SAAT TRAINING
-    V42  : tiap episode trace di-rescale ke mean acak U(0.5, 4.5) Mbps
-           -> bentuk trace dipakai, level absolutnya ditimpa
-    V42b : trace dipakai APA ADANYA (native) dari hasil convert_scaled_traces
-           (peak 5.1 Mbps, smoothing 3s) -> sama dengan yang diputar emulasi browser
+  1. Satu env, mode governor dipilih lewat flag (training == evaluasi == deploy):
+        full  : governor V41c lengkap (panic + clamp + 3 gate)      -> varian "gov"
+        none  : PPO 100% murni, tanpa panic, tanpa veto/penalti     -> varian "pure"
+        panic : hanya rem darurat (buffer <= 5.1s -> 240p)          -> varian "panic"
+                (sudah didukung env, BELUM masuk training default)
+     Penalti veto hanya ada di mode "full". Komponen reward lain identik,
+     jadi perbandingan pakai QoE linear netral, BUKAN mean_reward.
 
-  Jadi dunia training V42b == dunia emulasi web app. Pertanyaan eksperimennya:
-  apakah model yang dilatih di distribusi persis emulasi lebih bagus di kondisi
-  itu, dan seberapa jauh dia kehilangan generalisasi di level lain (2.5-4.5,
-  stress 1.5/0.8) dibanding V42.
+  2. Spesifikasi evaluasi "pengusul@mode_governor" (kode = kode konfigurasi di dokumen ablation):
+        rate@nogov    R   rate-based tanpa governor           (baseline non-RL, throughput)
+        buffer@nogov  BB  buffer-based tanpa governor         (baseline non-RL, buffer)
+        pure          A   model pure, eval tanpa governor     (PPO only)
+        rate@gov      RG  rate-based + governor               (governor only / heuristic policy)
+        gov           B   model gov,  eval pakai governor     (PPO + governor)
+        gov@nogov     -   model gov,  eval TANPA governor     (pelengkap: ketergantungan ke governor)
+     Pengusul heuristik (rate, buffer) tidak dilatih: hasilnya sama di semua seed (std 0),
+     tetap dihitung per seed supaya tabel agregat seragam.
+     buffer-based sengaja TIDAK dipasangkan dengan governor (aturannya tumpang tindih
+     dengan governor yang juga berbasis buffer); spec buffer@gov tetap bisa dijalankan manual.
 
-Evaluasi
-  Skenario: native (BARU, == emulasi browser) + 2.5 / 3.5 / 4.5 + stress_1.5 / stress_0.8
-  (skenario non-native tetap pakai rescale mean, identik V42 -> bisa dibandingkan).
+  3. Multi-seed: tiap seed = satu kali training. Hasil dilaporkan mean ± std antar seed.
+     Pembagian train/validasi trace tetap SPLIT_SEED=42 untuk semua seed,
+     jadi yang berubah antar seed hanya keacakan training.
 
-  Spec "model@mode" sama seperti V42, plus model referensi V42:
-      gov, pure, gov@nogov, rate@gov     model V42b (atau rate-based)
-      v42-gov, v42-pure                  model V42 dari REF_MODEL_ROOT,
-                                         dievaluasi di env & test trace YANG SAMA
-      v42-gov@nogov                      dst, format @mode tetap berlaku
+  4. Skenario evaluasi: 2.5 / 3.5 / 4.5 Mbps (range jaringan nyata 2-5 Mbps)
+     + stress_1.5 / stress_0.8 (padanan Mahimahi kondisi buruk).
+     "native" dari V41c DIHAPUS (trace asli jauh di atas 3.4 Mbps -> semua policy
+     mentok 720p, obs tpNorm saturasi, plot flat, tidak informatif).
 
-  PENTING: test trace harus folder hasil scaling (peak <= ~5.1). Kalau folder
-  yang kebaca masih trace mentah (puluhan Mbps), script kasih peringatan.
+  5. Export ONNX (actor-only, argmax logits == predict(deterministic=True)) +
+     <model>_contract.json + verifikasi otomatis. Hasil disalin ke models/v42/deploy/
+     untuk dimuat inference server (nama file = model_version).
 
-Penamaan:  v42b_{variant}_s{seed}
-    models/v42b/v42b_gov_s42/final.zip, best/best_model.zip, vecnormalize.pkl
-    models/v42b/deploy/v42b_gov_s42.onnx + v42b_gov_s42_contract.json
-  Kontrak obs/aksi identik V42 -> ONNX bisa langsung dipakai abr-ndnv6.js.
+Penamaan (satu sumber kebenaran):  v42_{variant}_s{seed}
+    models/v42/v42_gov_s42/final.zip, best/best_model.zip, vecnormalize.pkl
+    models/v42/deploy/v42_gov_s42.onnx + v42_gov_s42_contract.json
 
 Cara jalan:
-    python ModelV42b.py train  --variants gov pure --seeds 42
-    python ModelV42b.py eval   --specs gov pure v42-gov v42-pure rate@gov --seeds 42
-    python ModelV42b.py export --variants gov pure --seeds 42
-    python ModelV42b.py all    --variants gov pure --seeds 42
+    python training/ModelV42.py train  --variants gov pure --seeds 42 43 44
+    python training/ModelV42.py eval   --seeds 42 43 44          # default: semua spec ablation di atas
+    python training/ModelV42.py eval   --specs rate@nogov buffer@nogov --seeds 42   # baseline saja
+    python training/ModelV42.py export --variants gov pure --seeds 42 43 44
+    python training/ModelV42.py all    --variants gov pure --seeds 42 43 44   # train + eval + export
 
-    Override folder trace (opsional):
-    python ModelV42b.py all --train-dir PATH --test-dir PATH
+    Model yang sudah ada dilewati (aman kalau proses terputus). --force untuk melatih ulang.
 =============================================================================
 """
 
@@ -67,11 +75,10 @@ from stable_baselines3.common.utils import set_random_seed
 
 
 # =============================================================================
-# KONTRAK SIM <-> JS  (identik V42/V41c; WAJIB sama dengan abr-ndnv6.js)
+# KONTRAK SIM <-> JS  (identik V41c; WAJIB sama dengan abr-ndnv6.js)
 # =============================================================================
-MODEL_VERSION = "v42b"
-BASE_VERSION = "v42"
-REF_VERSION = "v42"            # model referensi untuk perbandingan
+MODEL_VERSION = "v42"
+BASE_VERSION = "v41c"
 
 BITRATES = [0.55, 0.95, 1.67, 3.40]   # Mbps -> 240p, 360p, 480p, 720p
 NUM_ACTIONS = len(BITRATES)
@@ -108,92 +115,85 @@ GOV_EST_FLOOR = 0.1
 
 GATES = ["margin", "buffer", "trend"]
 
+# ---- Pengusul heuristik (baseline non-RL) — WAJIB sama dengan abr-ndnv6.js -------
+RATE_BASED_FACTOR = 0.9      # rate-based: bitrate tertinggi <= 0.9 x estimasi
+BBA_RESERVOIR = 5.0          # buffer-based: buffer <= 5 s  -> bitrate terendah
+BBA_CUSHION = 15.0           # buffer-based: buffer >= 5+15 s -> bitrate tertinggi, linear di antaranya
+
 OBS_ORDER = ["bufferNorm", "tpNorm", "lastBrNorm", "safetyNorm", "volatility", "trendNorm"]
 OBS_DIM = len(OBS_ORDER)
 
 # =============================================================================
-# SIMULASI JARINGAN
+# SIMULASI JARINGAN (identik V41c)
 # =============================================================================
 PACKET_SIZE_BITS = 1500 * 8
 LINK_EFFICIENCY = 0.95
 REQUEST_RTT_S = 0.08
 TP_FLOOR_MBPS = 0.1
+TRACE_MEAN_RANGE = (0.5, 4.5)
 STARTUP_PROB = 0.3
 WARMUP_SEGMENTS = 3
 MAX_STEPS = 100
 
-# V42b: level training. "native" = trace apa adanya (peak 5.1).
-#       "rescale" = perilaku V42 (mean acak dari TRACE_MEAN_RANGE).
-TRAIN_LEVEL = "native"
-TRACE_MEAN_RANGE = (0.5, 4.5)   # hanya dipakai kalau TRAIN_LEVEL == "rescale"
-TRACE_PEAK_WARN_MBPS = 6.0      # peak di atas ini -> kemungkinan folder trace mentah
-
 VETO_PENALTY = {"margin": 0.5, "buffer": 0.7, "trend": 0.3}
 
 # =============================================================================
-# TRAINING (identik V42)
+# TRAINING (identik V41c)
 # =============================================================================
 NUM_CPU = 4
 TOTAL_STEPS = 2_000_000
 VAL_FRACTION = 0.15
 GAMMA = 0.99
-SPLIT_SEED = 42
-DEFAULT_SEEDS = [42]
-EVAL_RESET_SEED = 1234
+SPLIT_SEED = 42          # pembagian train/val tetap untuk semua seed
+DEFAULT_SEEDS = [42, 43, 44]
+EVAL_RESET_SEED = 1234   # semua policy melihat kondisi awal yang sama
 
-# Folder trace HASIL SCALING (output convert_scaled_traces.ipynb), dibagi train/test
-# dengan pembagian file yang sama seperti V42.
-TRAIN_DIR = "./traces_folder/scaled_traces/train_traces"
-TEST_DIR = "./traces_folder/scaled_traces/test_traces"
-MODEL_ROOT = "./models/v42b"
-REF_MODEL_ROOT = "./models/v42"
+TRAIN_DIR = "./traces_folder/mahimahi_traces/train_traces"
+TEST_DIR = "./traces_folder/mahimahi_traces/test_traces"
+MODEL_ROOT = "./models/v42"
 DEPLOY_DIR = os.path.join(MODEL_ROOT, "deploy")
-LOG_ROOT = "./logs/rl_logs_v42b"
+LOG_ROOT = "./logs/rl_logs_v42"
 RESULT_DIR = os.path.join(LOG_ROOT, "results")
 
 # =============================================================================
 # VARIAN & SPESIFIKASI EVALUASI
 # =============================================================================
 GOV_MODES = ("full", "panic", "none")
-VARIANTS = {"gov": "full", "pure": "none", "panic": "panic"}
+VARIANTS = {"gov": "full", "pure": "none", "panic": "panic"}   # varian -> mode training
 EVAL_MODE_TOKENS = {"gov": "full", "nogov": "none", "panic": "panic"}
-REF_PREFIX = f"{REF_VERSION}-"           # "v42-gov" -> model V42 varian gov
 DEFAULT_TRAIN_VARIANTS = ["gov", "pure"]
-DEFAULT_EVAL_SPECS = ["gov", "pure", "v42-gov", "v42-pure", "rate@gov"]
+DEFAULT_EVAL_SPECS = ["rate@nogov", "buffer@nogov", "pure", "rate@gov", "gov", "gov@nogov"]
 
-# (label, target_mean, stress); target_mean None = native
+# (label, target_mean, stress)
 EVAL_SCENARIOS = [
-    ("native", None, False),
     ("2.5", 2.5, False),
     ("3.5", 3.5, False),
     ("4.5", 4.5, False),
     ("stress_1.5", 1.5, True),
     ("stress_0.8", 0.8, True),
 ]
-PLOT_SCENARIOS = ["native", "stress_1.5"]
+PLOT_SCENARIOS = ["3.5", "stress_1.5"]
 
-REBUF_PENALTY = max(BITRATES)
+REBUF_PENALTY = max(BITRATES)   # QoE linear ala Pensieve (netral antar varian)
 SMOOTH_PENALTY = 1.0
 
 SPEC_COLORS = {"gov": "black", "pure": "crimson", "gov@nogov": "darkorange",
-               "rate@gov": "steelblue", "panic": "purple",
-               "v42-gov": "gray", "v42-pure": "lightcoral", "v42-gov@nogov": "navajowhite"}
-
-# Pasangan head-to-head yang dicetak kalau dua-duanya ada
-H2H_PAIRS = [("gov", "pure"), ("gov", "v42-gov"), ("pure", "v42-pure")]
+               "rate@gov": "steelblue", "rate@nogov": "lightskyblue",
+               "buffer@nogov": "seagreen", "buffer@gov": "darkseagreen",
+               "panic": "purple"}
 
 
-def run_name(variant, seed, version=MODEL_VERSION):
-    return f"{version}_{variant}_s{seed}"
+def run_name(variant, seed):
+    return f"{MODEL_VERSION}_{variant}_s{seed}"
 
 
-def run_dir(variant, seed, root=None, version=MODEL_VERSION):
-    return os.path.join(root or MODEL_ROOT, run_name(variant, seed, version))
+def run_dir(variant, seed):
+    return os.path.join(MODEL_ROOT, run_name(variant, seed))
 
 
-def resolve_model_path(variant, seed, root=None, version=MODEL_VERSION):
+def resolve_model_path(variant, seed):
     """Model untuk eval/deploy: best (validasi) kalau ada, kalau tidak final. Tanpa .zip."""
-    d = run_dir(variant, seed, root, version)
+    d = run_dir(variant, seed)
     best = os.path.join(d, "best", "best_model")
     final = os.path.join(d, "final")
     if os.path.exists(best + ".zip"):
@@ -204,7 +204,7 @@ def resolve_model_path(variant, seed, root=None, version=MODEL_VERSION):
 
 
 # =============================================================================
-# BANDWIDTH ESTIMATOR (identik V42 / JS)
+# BANDWIDTH ESTIMATOR (identik V41c / JS)
 # =============================================================================
 class Ewma:
     def __init__(self, half_life):
@@ -337,7 +337,7 @@ def apply_gov_mode(mode, buffer_s, target_idx, current_idx, est_mbps, volatility
 
 
 # =============================================================================
-# TRACE & LINK
+# TRACE & LINK (identik V41c)
 # =============================================================================
 def load_mahimahi_trace(path):
     with open(path) as f:
@@ -349,7 +349,7 @@ def load_mahimahi_trace(path):
     return counts * PACKET_SIZE_BITS / 1e6
 
 
-def load_traces(folder, verbose=False):
+def load_traces(folder):
     traces = []
     if not os.path.isdir(folder):
         return traces
@@ -362,24 +362,7 @@ def load_traces(folder, verbose=False):
                 traces.append((name, mbps))
         except Exception as e:
             print(f"Gagal memproses {name}: {e}")
-    if verbose:
-        report_trace_levels(folder, traces)
     return traces
-
-
-def report_trace_levels(folder, traces):
-    """Cetak mean/peak tiap trace + peringatan kalau folder kelihatannya trace mentah."""
-    if not traces:
-        return
-    means = np.array([t.mean() for _, t in traces])
-    peaks = np.array([t.max() for _, t in traces])
-    over = [n for (n, _), p in zip(traces, peaks) if p > TRACE_PEAK_WARN_MBPS]
-    print(f"📈 {folder}: {len(traces)} trace | mean {means.min():.2f}-{means.max():.2f} "
-          f"(rata2 {means.mean():.2f}) Mbps | peak {peaks.min():.2f}-{peaks.max():.2f} Mbps")
-    if over:
-        print(f"⚠️  {len(over)} trace punya peak > {TRACE_PEAK_WARN_MBPS} Mbps "
-              f"(mis. {over[0]}). Ini kemungkinan BUKAN trace hasil scaling. "
-              f"Cek --train-dir / --test-dir.")
 
 
 def split_traces(traces, val_fraction, seed):
@@ -423,15 +406,10 @@ class NetworkLink:
 # =============================================================================
 # ENVIRONMENT
 # =============================================================================
-_TRAIN_DEFAULT = "train_default"
-
-
-class AbrEnvV42b(gym.Env):
+class AbrEnvV42(gym.Env):
     """
-    Identik AbrEnvV42 kecuali penentuan level bandwidth di reset():
-      options["target_mean"] tidak diisi -> ikut TRAIN_LEVEL (V42b: native)
-      options["target_mean"] = None      -> native (trace apa adanya)
-      options["target_mean"] = angka     -> rescale ke mean itu (identik V42)
+    Identik AbrEnvV41 (V41c) kecuali governor dipilih lewat `gov_mode`.
+    Observation 6 dim (lihat OBS_ORDER), Action Discrete(4).
     """
 
     metadata = {"render_modes": []}
@@ -468,14 +446,6 @@ class AbrEnvV42b(gym.Env):
         self.tp_history.append(seg_tp)
         return dt, seg_tp
 
-    def _resolve_level(self, raw, options, rng):
-        tm = options.get("target_mean", _TRAIN_DEFAULT)
-        if tm == _TRAIN_DEFAULT:
-            tm = None if TRAIN_LEVEL == "native" else float(rng.uniform(*TRACE_MEAN_RANGE))
-        if tm is None:
-            return raw.copy(), float(raw.mean())
-        return raw * (tm / max(raw.mean(), 1e-9)), float(tm)
-
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
         rng = self.np_random
@@ -483,7 +453,8 @@ class AbrEnvV42b(gym.Env):
 
         trace_idx = options.get("trace_idx", int(rng.integers(len(self.traces))))
         name, raw = self.traces[trace_idx % len(self.traces)]
-        mbps, target_mean = self._resolve_level(raw, options, rng)
+        target_mean = options.get("target_mean", float(rng.uniform(*TRACE_MEAN_RANGE)))
+        mbps = raw * (target_mean / max(raw.mean(), 1e-9))
         start_t = 0.0 if "trace_idx" in options else float(rng.uniform(0, len(mbps)))
 
         self.link = NetworkLink(mbps, start_t)
@@ -529,7 +500,7 @@ class AbrEnvV42b(gym.Env):
         counted_stall = 0.0 if self.is_startup else stall
         startup_delay = dt if self.is_startup else 0.0
 
-        # ---------------- REWARD (identik V42) ----------------
+        # ---------------- REWARD (identik V41c) ----------------
         chosen = BITRATES[exec_idx]
         base_quality = np.log2(chosen / BITRATES[0])
         buffer_health = np.clip((new_buffer - 5.0) / 10.0, 0.0, 1.0)
@@ -547,6 +518,7 @@ class AbrEnvV42b(gym.Env):
         r_stall = -(15.0 + 20.0 * counted_stall ** 1.2) if counted_stall > 0 else 0.0
         r_smooth = -1.5 * abs(exec_idx - prev_idx)
 
+        # Penalti veto hanya mungkin di mode "full" (mode lain tidak pernah veto)
         r_veto = -sum(VETO_PENALTY[k] for k in GATES if violated[k]) if vetoed else 0.0
 
         reward = r_quality + r_buffer + r_drain + r_stall + r_smooth + r_veto
@@ -597,16 +569,12 @@ def contract_dict(variant, seed, extra=None):
         "family": MODEL_VERSION,
         "variant": variant,
         "seed": seed,
-        "deploy_governor": VARIANTS[variant],
-        "training_trace_level": TRAIN_LEVEL,
-        "training_trace_note": ("trace hasil convert_scaled_traces (peak 5.1 Mbps) dipakai apa adanya"
-                                if TRAIN_LEVEL == "native"
-                                else f"rescale mean U{TRACE_MEAN_RANGE}"),
+        "deploy_governor": VARIANTS[variant],   # mode governor yang harus dipakai JS
         "bitrates_mbps": BITRATES,
         "num_actions": NUM_ACTIONS,
         "obs_order": OBS_ORDER,
         "obs_dim": OBS_DIM,
-        "obs_normalization": "none",
+        "obs_normalization": "none",           # VecNormalize norm_obs=False
         "segment_duration_s": SEGMENT_DURATION,
         "buffer_cap_s": BUFFER_CAP,
         "scale_target_mbps": SCALE_TARGET_MBPS,
@@ -636,6 +604,12 @@ def contract_dict(variant, seed, extra=None):
             "trend_rel_min": GOV_TREND_REL_MIN,
             "est_floor_mbps": GOV_EST_FLOOR,
         },
+        # Pengusul heuristik (baseline non-RL) — acuan port ke abr-ndnv6.js
+        "heuristics": {
+            "rate_based_factor": RATE_BASED_FACTOR,
+            "bba_reservoir_s": BBA_RESERVOIR,
+            "bba_cushion_s": BBA_CUSHION,
+        },
     }
     if extra:
         c.update(extra)
@@ -652,7 +626,7 @@ def write_json(path, obj):
 # =============================================================================
 def make_env(traces, rank, log_dir, seed, gov_mode):
     def _init():
-        env = AbrEnvV42b(traces, gov_mode=gov_mode)
+        env = AbrEnvV42(traces, gov_mode=gov_mode)
         env = Monitor(env, os.path.join(log_dir, f"train_{rank}"))
         env.reset(seed=seed + rank)
         env.action_space.seed(seed + rank)
@@ -673,7 +647,7 @@ def train_one(variant, seed, force=False):
     os.makedirs(mdir, exist_ok=True)
     set_random_seed(seed)
 
-    all_train = load_traces(TRAIN_DIR, verbose=True)
+    all_train = load_traces(TRAIN_DIR)
     if len(all_train) < 2:
         raise RuntimeError(f"Trace training kurang di {TRAIN_DIR}")
     train_traces, val_traces = split_traces(all_train, VAL_FRACTION, SPLIT_SEED)
@@ -681,8 +655,7 @@ def train_one(variant, seed, force=False):
     venv = SubprocVecEnv([make_env(train_traces, i, log_dir, seed, gov_mode) for i in range(NUM_CPU)])
     venv = VecNormalize(venv, norm_obs=False, norm_reward=True, gamma=GAMMA)
 
-    # Validasi juga di level native -> best_model dipilih untuk dunia emulasi
-    eval_env = DummyVecEnv([lambda: Monitor(AbrEnvV42b(val_traces, gov_mode=gov_mode))])
+    eval_env = DummyVecEnv([lambda: Monitor(AbrEnvV42(val_traces, gov_mode=gov_mode))])
     eval_env.seed(seed + 1000)
     eval_env = VecNormalize(eval_env, training=False, norm_obs=False, norm_reward=False)
 
@@ -697,8 +670,6 @@ def train_one(variant, seed, force=False):
 
     print("=" * 64)
     print(f"  ABR PPO {MODEL_VERSION} | varian: {variant} (governor={gov_mode}) | seed {seed}")
-    print(f"  Level   : {TRAIN_LEVEL} (tanpa rescale mean)" if TRAIN_LEVEL == "native"
-          else f"  Level   : rescale mean U{TRACE_MEAN_RANGE}")
     print(f"  Trace   : {len(train_traces)} train | {len(val_traces)} validasi (split seed {SPLIT_SEED})")
     print(f"  Steps   : {TOTAL_STEPS:,} | env paralel: {NUM_CPU}")
     print("=" * 64)
@@ -732,7 +703,8 @@ def train_one(variant, seed, force=False):
 # EVALUASI
 # =============================================================================
 def rate_based_policy(obs, env):
-    est = env._est_mbps() * 0.9
+    """R: bitrate tertinggi yang <= RATE_BASED_FACTOR x estimasi EWMA (0 kalau tidak ada)."""
+    est = env._est_mbps() * RATE_BASED_FACTOR
     idx = 0
     for i, b in enumerate(BITRATES):
         if b <= est:
@@ -740,50 +712,51 @@ def rate_based_policy(obs, env):
     return idx
 
 
+def buffer_based_policy(obs, env):
+    """
+    BB: bitrate hanya dari isi buffer (detik) SEBELUM unduhan segmen berikutnya.
+        buffer <= reservoir (5 s)               -> index 0
+        buffer >= reservoir + cushion (20 s)    -> index tertinggi
+        di antaranya                             -> floor((B - 5) / 15 * 3)
+    Port 1:1 BufferBasedManager.chooseVariant (tanpa hysteresis); WAJIB sama dengan mode
+    BUFFER di abr-ndnv6.js.
+    """
+    b = env.buffer
+    if b <= BBA_RESERVOIR:
+        return 0
+    if b >= BBA_RESERVOIR + BBA_CUSHION:
+        return NUM_ACTIONS - 1
+    ratio = (b - BBA_RESERVOIR) / BBA_CUSHION
+    return int(np.floor(ratio * (NUM_ACTIONS - 1)))
+
+
+# pengusul heuristik: nama di spec -> fungsi (tidak dilatih, sama di semua seed)
+HEURISTIC_POLICIES = {"rate": rate_based_policy, "buffer": buffer_based_policy}
+
+
 def parse_spec(spec):
-    """
-    'gov'           -> ('gov', 'full', None)
-    'gov@nogov'     -> ('gov', 'none', None)
-    'rate@gov'      -> ('rate', 'full', None)
-    'v42-gov'       -> ('gov', 'full', 'v42')   model referensi V42
-    'v42-gov@nogov' -> ('gov', 'none', 'v42')
-    Return: (variant/rate, eval_mode, ref_version atau None)
-    """
-    head, mode_part = (spec.split("@", 1) + [None])[:2]
-    ref = None
-    if head.startswith(REF_PREFIX):
-        ref = REF_VERSION
-        head = head[len(REF_PREFIX):]
-    if head != "rate" and head not in VARIANTS:
-        raise ValueError(f"Model '{head}' di spec '{spec}' tidak dikenal")
-    if ref and head == "rate":
-        raise ValueError("rate-based tidak punya versi referensi, pakai 'rate@gov'")
-    if mode_part is not None:
+    """'gov' -> ('gov', 'full') | 'gov@nogov' -> ('gov', 'none') | 'rate@gov' -> ('rate', 'full')
+    | 'buffer@nogov' -> ('buffer', 'none')."""
+    if "@" in spec:
+        model_part, mode_part = spec.split("@", 1)
         if mode_part not in EVAL_MODE_TOKENS:
             raise ValueError(f"Mode eval '{mode_part}' tidak dikenal (pilihan: {list(EVAL_MODE_TOKENS)})")
         eval_mode = EVAL_MODE_TOKENS[mode_part]
     else:
-        if head == "rate":
-            raise ValueError(f"Spec '{spec}' butuh '@mode' (mis. rate@gov)")
-        eval_mode = VARIANTS[head]
-    return head, eval_mode, ref
+        model_part = spec
+        if model_part not in VARIANTS:
+            raise ValueError(f"Spec '{spec}' butuh '@mode' (mis. rate@gov, buffer@nogov)")
+        eval_mode = VARIANTS[model_part]
+    if model_part not in HEURISTIC_POLICIES and model_part not in VARIANTS:
+        raise ValueError(f"Model '{model_part}' tidak dikenal "
+                         f"(pilihan: {list(HEURISTIC_POLICIES) + list(VARIANTS)})")
+    return model_part, eval_mode
 
 
-def model_label(model_part, ref, seed):
-    if model_part == "rate":
-        return "rate"
-    if ref:
-        return run_name(model_part, seed, ref)
-    return run_name(model_part, seed)
-
-
-def load_policy(model_part, ref, seed):
-    if model_part == "rate":
-        return rate_based_policy
-    if ref:
-        path = resolve_model_path(model_part, seed, root=REF_MODEL_ROOT, version=ref)
-    else:
-        path = resolve_model_path(model_part, seed)
+def load_policy(model_part, seed):
+    if model_part in HEURISTIC_POLICIES:
+        return HEURISTIC_POLICIES[model_part]
+    path = resolve_model_path(model_part, seed)
     if path is None:
         return None
     model = PPO.load(path, device="cpu")
@@ -791,8 +764,8 @@ def load_policy(model_part, ref, seed):
 
 
 def run_episode(env, policy, trace_idx, target_mean):
-    obs, info0 = env.reset(seed=EVAL_RESET_SEED,
-                           options={"trace_idx": trace_idx, "startup": True, "target_mean": target_mean})
+    obs, _ = env.reset(seed=EVAL_RESET_SEED,
+                       options={"trace_idx": trace_idx, "startup": True, "target_mean": target_mean})
     rows = []
     while True:
         action = policy(obs, env)
@@ -802,7 +775,7 @@ def run_episode(env, policy, trace_idx, target_mean):
                      "reward": reward})
         if term or trunc:
             break
-    return pd.DataFrame(rows), info0["target_mean"]
+    return pd.DataFrame(rows)
 
 
 def summarize(df):
@@ -845,24 +818,21 @@ def plot_compare(dfs, title, out_path):
             label="Throughput segmen (spec pertama)")
     for spec, df in dfs.items():
         c = SPEC_COLORS.get(spec, None)
-        ls = "--" if spec.startswith(REF_PREFIX) else "-"
-        ax.step(df.index, df["bitrate"], where="post", color=c, linewidth=2.0,
-                linestyle=ls, label=spec)
+        ax.step(df.index, df["bitrate"], where="post", color=c, linewidth=2.0, label=spec)
         vmask = df["is_vetoed"].astype(bool)
         if vmask.any():
             ax.scatter(df.index[vmask], df["bitrate"][vmask] + 0.1, color=c, marker="x", s=30, zorder=11)
     for br in BITRATES:
         ax.axhline(br, linestyle="--", linewidth=0.7, alpha=0.4)
-    ax.set_ylim(0, max(BITRATES) * 1.6)
+    ax.set_ylim(0, max(BITRATES) * 1.6)   # throughput di atasnya terpotong, bitrate tetap terbaca
     ax.set_ylabel("Mbps")
     ax.set_title(title, fontweight="bold")
-    ax.legend(loc="upper left", ncol=6, fontsize=8)
+    ax.legend(loc="upper left", ncol=5, fontsize=8)
 
     ax = axes[1]
     for spec, df in dfs.items():
         c = SPEC_COLORS.get(spec, None)
-        ls = "--" if spec.startswith(REF_PREFIX) else "-"
-        ax.plot(df.index, df["buffer"], color=c, linewidth=1.6, linestyle=ls, label=f"Buffer {spec}")
+        ax.plot(df.index, df["buffer"], color=c, linewidth=1.6, label=f"Buffer {spec}")
         smask = df["stalling"] > 0
         if smask.any():
             ax.scatter(df.index[smask], np.zeros(int(smask.sum())) + 0.5, color=c, marker="|", s=200)
@@ -881,7 +851,7 @@ def plot_qoe_bars(agg, specs, out_path):
     scen = [s for s, _, _ in EVAL_SCENARIOS]
     x = np.arange(len(scen))
     w = 0.8 / max(len(specs), 1)
-    fig, axes = plt.subplots(1, 2, figsize=(16, 5))
+    fig, axes = plt.subplots(1, 2, figsize=(15, 5))
     for ax, metric, label in [(axes[0], "qoe", "QoE linear / segmen"),
                               (axes[1], "total_stall_s", "Total stall (s) / episode")]:
         for k, spec in enumerate(specs):
@@ -894,44 +864,22 @@ def plot_qoe_bars(agg, specs, out_path):
                 else:
                     means.append(np.nan)
                     stds.append(0.0)
-            hatch = "//" if spec.startswith(REF_PREFIX) else None
             ax.bar(x + (k - (len(specs) - 1) / 2) * w, means, w, yerr=stds, capsize=3,
-                   color=SPEC_COLORS.get(spec), label=spec, edgecolor="black",
-                   linewidth=0.4, hatch=hatch)
+                   color=SPEC_COLORS.get(spec), label=spec, edgecolor="black", linewidth=0.4)
         ax.set_xticks(x)
         ax.set_xticklabels(scen, rotation=15)
         ax.set_ylabel(label)
         ax.grid(axis="y", alpha=0.2)
         ax.legend(fontsize=8)
-    axes[0].set_title(f"QoE {MODEL_VERSION} vs {REF_VERSION} (mean ± std antar seed)", fontweight="bold")
+    axes[0].set_title("QoE (mean ± std antar seed)", fontweight="bold")
     axes[1].set_title("Stall (mean ± std antar seed)", fontweight="bold")
     plt.tight_layout()
     plt.savefig(out_path, dpi=120)
     plt.close()
 
 
-def print_head_to_head(by_seed, used_specs, seeds):
-    for a, b in H2H_PAIRS:
-        if a not in used_specs or b not in used_specs:
-            continue
-        print(f"\n⚔️  {a} vs {b} (QoE, per seed):")
-        for label, _, _ in EVAL_SCENARIOS:
-            wins, n, deltas = 0, 0, []
-            for seed in seeds:
-                try:
-                    qa = by_seed.loc[(label, a, seed), "qoe"]
-                    qb = by_seed.loc[(label, b, seed), "qoe"]
-                except KeyError:
-                    continue
-                n += 1
-                wins += int(qa > qb)
-                deltas.append(qa - qb)
-            if n:
-                print(f"   {label:12s} {a} menang {wins}/{n} seed | ΔQoE rata2 {np.mean(deltas):+.3f}")
-
-
 def evaluate(specs, seeds):
-    test_traces = load_traces(TEST_DIR, verbose=True)
+    test_traces = load_traces(TEST_DIR)
     if not test_traces:
         print(f"⚠️  Test traces tidak ditemukan di {TEST_DIR}, evaluasi dilewati.")
         return
@@ -940,35 +888,32 @@ def evaluate(specs, seeds):
     os.makedirs(plot_dir, exist_ok=True)
 
     parsed = {spec: parse_spec(spec) for spec in specs}
-    envs = {mode: AbrEnvV42b(test_traces, gov_mode=mode) for mode in GOV_MODES}
+    envs = {mode: AbrEnvV42(test_traces, gov_mode=mode) for mode in GOV_MODES}
 
     records, step_logs = [], []
-    plot_buffer = {}
+    plot_buffer = {}   # (trace, scenario) -> {spec: df}, hanya seed pertama
     used_specs = []
 
     for seed in seeds:
-        for spec, (model_part, eval_mode, ref) in parsed.items():
-            policy = load_policy(model_part, ref, seed)
+        for spec, (model_part, eval_mode) in parsed.items():
+            policy = load_policy(model_part, seed)
             if policy is None:
-                root = REF_MODEL_ROOT if ref else MODEL_ROOT
-                print(f"⚠️  Model {model_label(model_part, ref, seed)} belum ada di {root}, "
-                      f"spec '{spec}' seed {seed} dilewati.")
+                print(f"⚠️  Model {run_name(model_part, seed)} belum ada, spec '{spec}' seed {seed} dilewati.")
                 continue
             if spec not in used_specs:
                 used_specs.append(spec)
             env = envs[eval_mode]
             for i, (name, _) in enumerate(test_traces):
                 for label, m, stress in EVAL_SCENARIOS:
-                    df, mean_used = run_episode(env, policy, i, m)
-                    meta = {"spec": spec, "model": model_label(model_part, ref, seed),
-                            "family": ref or (MODEL_VERSION if model_part != "rate" else "rate"),
-                            "eval_governor": eval_mode, "seed": seed, "trace": name,
-                            "scenario": label, "stress": stress, "mean_mbps": mean_used}
+                    df = run_episode(env, policy, i, m)
+                    meta = {"spec": spec, "model": model_part, "eval_governor": eval_mode,
+                            "seed": seed, "trace": name, "scenario": label,
+                            "stress": stress, "mean_mbps": m}
                     records.append({**meta, **summarize(df)})
                     step_logs.append(df.assign(**meta))
                     if seed == seeds[0] and label in PLOT_SCENARIOS:
                         plot_buffer.setdefault((name, label), {})[spec] = df
-            print(f"   ✅ {spec:14s} seed {seed}")
+            print(f"   ✅ {spec:12s} seed {seed}")
 
     if not records:
         print("⚠️  Tidak ada yang dievaluasi.")
@@ -984,20 +929,18 @@ def evaluate(specs, seeds):
                 "veto_margin_rate", "veto_buffer_rate", "veto_trend_rate", "panic_steps"]
     cols = main_cols + gov_cols
 
+    # rata-rata antar trace per seed, lalu mean ± std antar seed
     by_seed = summary.groupby(["scenario", "spec", "seed"], sort=False)[cols].mean()
     by_seed.to_csv(os.path.join(RESULT_DIR, "eval_by_seed.csv"))
     agg = by_seed.groupby(level=["scenario", "spec"], sort=False).agg(["mean", "std"]).fillna(0.0)
     agg.to_csv(os.path.join(RESULT_DIR, "eval_aggregate.csv"))
 
-    native_means = summary.loc[summary["scenario"] == "native"].groupby("trace")["mean_mbps"].first()
-    if not native_means.empty:
-        print(f"\n📈 Skenario native: mean trace test {native_means.min():.2f}-{native_means.max():.2f} "
-              f"Mbps (rata2 {native_means.mean():.2f})")
-
+    # Tabel ringkas mean ± std
     table = pd.DataFrame(index=agg.index)
     for c in main_cols:
         table[c] = [f"{mu:.3f} ± {sd:.3f}" for mu, sd in zip(agg[(c, "mean")], agg[(c, "std")])]
-    print(f"\n📊 Kualitas streaming (mean ± std antar {len(seeds)} seed):")
+    print(f"\n📊 Kualitas streaming (mean ± std antar {len(seeds)} seed; "
+          f"heuristik {list(HEURISTIC_POLICIES)} tidak dilatih -> std 0):")
     print(table.to_string())
 
     gov_specs = [s for s in used_specs if parsed[s][1] == "full"]
@@ -1007,11 +950,33 @@ def evaluate(specs, seeds):
         g.columns = gov_cols
         print(g.round(3).to_string())
 
-    print_head_to_head(by_seed, used_specs, seeds)
+    # Head-to-head per seed (berapa seed spec pertama menang QoE)
+    def head_to_head(a, b, title):
+        if a not in used_specs or b not in used_specs:
+            return
+        print(f"\n⚔️  {title} — {a} vs {b} (QoE, per seed):")
+        for label, _, _ in EVAL_SCENARIOS:
+            wins, n = 0, 0
+            for seed in seeds:
+                try:
+                    q_a = by_seed.loc[(label, a, seed), "qoe"]
+                    q_b = by_seed.loc[(label, b, seed), "qoe"]
+                except KeyError:
+                    continue
+                n += 1
+                wins += int(q_a > q_b)
+            if n:
+                print(f"   {label:12s} {a} menang {wins}/{n} seed")
+
+    head_to_head("gov", "pure", "governor dengan PPO (pasangan 3)")
+    head_to_head("pure", "rate@nogov", "PPO vs rate-based (pasangan 2)")
+    head_to_head("pure", "buffer@nogov", "PPO vs buffer-based (pasangan 8)")
+    head_to_head("gov", "rate@gov", "PPO vs rate-based, keduanya dengan governor (pasangan 4)")
+    head_to_head("rate@gov", "rate@nogov", "governor tanpa RL (pasangan 1)")
 
     plot_qoe_bars(agg, used_specs, os.path.join(RESULT_DIR, "qoe_bars.png"))
     for (name, label), dfs in plot_buffer.items():
-        plot_compare(dfs, f"{name} @ {label} ({MODEL_VERSION} vs {REF_VERSION}, seed {seeds[0]})",
+        plot_compare(dfs, f"{name} @ {label} Mbps ({MODEL_VERSION}, seed {seeds[0]})",
                      os.path.join(plot_dir, f"{name}_{label}.png"))
 
     print(f"\nFile di {RESULT_DIR}: eval_summary.csv, eval_by_seed.csv, eval_aggregate.csv, "
@@ -1022,13 +987,13 @@ def evaluate(specs, seeds):
 # EXPORT ONNX
 # =============================================================================
 def _collect_verification_obs(model, variant, n_random=1000):
-    """Obs realistis dari rollout test trace (native + beberapa level) + obs acak."""
+    """Obs realistis dari rollout test trace + obs acak uniform [0,1]."""
     obs_list = []
     traces = load_traces(TEST_DIR) or load_traces(TRAIN_DIR)
     if traces:
-        env = AbrEnvV42b(traces, gov_mode=VARIANTS[variant])
+        env = AbrEnvV42(traces, gov_mode=VARIANTS[variant])
         for i in range(min(len(traces), 10)):
-            for m in (None, 0.8, 2.5, 4.5):
+            for m in (0.8, 2.5, 4.5):
                 obs, _ = env.reset(seed=EVAL_RESET_SEED,
                                    options={"trace_idx": i, "startup": True, "target_mean": m})
                 for _ in range(MAX_STEPS):
@@ -1078,9 +1043,10 @@ def export_onnx(variant, seed):
     with torch.no_grad():
         try:
             torch.onnx.export(wrapper, (dummy,), onnx_path, dynamo=False, **kwargs)
-        except TypeError:
+        except TypeError:   # torch lama tanpa argumen dynamo
             torch.onnx.export(wrapper, (dummy,), onnx_path, **kwargs)
 
+    # ---- Verifikasi: ONNX vs SB3 predict ----
     verification = {"status": "skipped (onnxruntime tidak terinstal)"}
     try:
         import onnxruntime as ort
@@ -1121,10 +1087,7 @@ def export_onnx(variant, seed):
 # CLI
 # =============================================================================
 def main():
-    global TRAIN_DIR, TEST_DIR, REF_MODEL_ROOT
-
-    p = argparse.ArgumentParser(
-        description=f"ABR PPO {MODEL_VERSION} — training native (peak 5.1) + perbandingan vs {REF_VERSION}")
+    p = argparse.ArgumentParser(description=f"ABR PPO {MODEL_VERSION} — ablation gov vs pure + export ONNX")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def add_common(sp, variants=True, specs=False, force=False):
@@ -1133,24 +1096,15 @@ def main():
         if specs:
             sp.add_argument("--specs", nargs="+", default=DEFAULT_EVAL_SPECS)
         sp.add_argument("--seeds", nargs="+", type=int, default=DEFAULT_SEEDS)
-        sp.add_argument("--train-dir", default=None, help=f"default: {TRAIN_DIR}")
-        sp.add_argument("--test-dir", default=None, help=f"default: {TEST_DIR}")
-        sp.add_argument("--ref-root", default=None, help=f"folder model {REF_VERSION}, default: {REF_MODEL_ROOT}")
         if force:
             sp.add_argument("--force", action="store_true", help="latih ulang walau model sudah ada")
 
     add_common(sub.add_parser("train", help="latih varian x seed"), force=True)
     add_common(sub.add_parser("eval", help="evaluasi spec x seed"), variants=False, specs=True)
-    add_common(sub.add_parser("export", help="export ONNX + contract ke models/v42b/deploy"))
+    add_common(sub.add_parser("export", help="export ONNX + contract ke models/v42/deploy"))
     add_common(sub.add_parser("all", help="train + eval + export"), specs=True, force=True)
 
     args = p.parse_args()
-    if args.train_dir:
-        TRAIN_DIR = args.train_dir
-    if args.test_dir:
-        TEST_DIR = args.test_dir
-    if args.ref_root:
-        REF_MODEL_ROOT = args.ref_root
 
     if args.cmd in ("train", "all"):
         for seed in args.seeds:

@@ -1,38 +1,6 @@
 """
-ModelV41c — PPO ABR + Governor Adaptif: margin ikut buffer, turun bertahap, eval native
+ModelV41b — PPO ABR + Governor Adaptif, gate margin dilonggarkan
 =============================================================================
-Perubahan V41b -> V41c (berdasarkan hasil eval V41b, seed 42):
-
-  1. GATE MARGIN IKUT BUFFER
-     V41b: bitrate <= est  -> 720p butuh est >= 3.4 Mbps, jarang tercapai di
-     range 2-5 Mbps walau buffer penuh 30s. Sekarang rasionya naik dengan buffer:
-         rasio = 1.0 (buffer <= 15s)  ...linear...  1.3 (buffer >= 30s)
-         bitrate <= est * rasio
-     Contoh: buffer 30s, est 2.7 Mbps -> 720p boleh dicoba (cap 3.51).
-     Gate buffer adaptif tetap jadi pengaman utama (cek waktu download pesimis).
-
-  2. TURUN BERTAHAP (clamp -1)
-     V41b sering turun 480p -> 240p sekaligus padahal buffer 20-30s.
-     Sekarang turun maksimal 1 tingkat per keputusan, KECUALI buffer < 10s
-     (boleh turun bebas). Panic (buffer <= 5.1s) tetap langsung ke 240p.
-     Usulan turun yang dipotong dicatat sebagai "down_clamped" (tanpa penalti).
-
-  3. SKENARIO EVALUASI
-     - "native"  : trace dipakai dengan level aslinya (TANPA skala) -> kondisi realistis
-     - 2.5 / 3.5 / 4.5 : hasil utama (range jaringan nyata 2-5 Mbps)
-     - stress_1.5 / stress_0.8 : stress test (padanan uji Mahimahi kondisi buruk)
-     Kolom "stress" di CSV menandai skenario stress test.
-
-  Training TIDAK berubah (trace tetap di-skala acak 0.5-4.5 Mbps) supaya hasil
-  tetap kebanding dengan V40/V41/V41b.
-
-Cara jalan:
-    python ModelV41c.py --seed 42
-    python ModelV41c.py --seed 43
-    python ModelV41c.py --seed 44
-
------------------------------------------------------------------------------
-Catatan V41b (tetap berlaku kecuali disebut di atas):
 Perubahan V41 -> V41b (berdasarkan hasil eval V41, seed 42):
   - Gate margin V41 terlalu ketat ("hati-hati 3 lapis"):
         est sudah pesimis (min fast/slow) x 0.85 / (1 + vol)
@@ -45,6 +13,11 @@ Perubahan V41 -> V41b (berdasarkan hasil eval V41, seed 42):
     supaya efek perubahan margin bisa diisolasi.
   - Tambahan: argumen --seed (default 42) untuk menjalankan 3 seed (42, 43, 44).
     Model, log, dan hasil eval disimpan terpisah per seed.
+
+Cara jalan:
+    python training/ModelV41b.py --seed 42
+    python training/ModelV41b.py --seed 43
+    python training/ModelV41b.py --seed 44
 
 -----------------------------------------------------------------------------
 Catatan V41 (tetap berlaku):
@@ -115,7 +88,7 @@ from stable_baselines3.common.utils import set_random_seed
 # Semua angka di blok ini WAJIB identik dengan abr-ndnv6.js (port V41) / config Shaka.
 # Diekspor ke <model>_contract.json supaya gampang dicocokkan.
 # =============================================================================
-MODEL_VERSION = "v41c"
+MODEL_VERSION = "v41b"
 
 BITRATES = [0.55, 0.95, 1.67, 3.40]   # Mbps -> 240p, 360p, 480p, 720p
 NUM_ACTIONS = len(BITRATES)
@@ -143,14 +116,8 @@ PANIC_THRESHOLD = 5.1      # detik, rem darurat (tidak berubah)
 GOV_MAX_UP_STEP = 1        # upgrade maksimal +1 tingkat per keputusan
 GOV_SAFETY_FACTOR = 2.0    # buffer harus cukup untuk 2x waktu download pesimis
 GOV_VOL_CAP = 0.8          # volatilitas maks yang dipakai memotong est (hindari bagi 0)
-# V41c: rasio margin naik linear dengan buffer
-GOV_MARGIN_RATIO_MIN = 1.0   # rasio saat buffer <= GOV_MARGIN_BUF_LO
-GOV_MARGIN_RATIO_MAX = 1.3   # rasio saat buffer >= GOV_MARGIN_BUF_HI
-GOV_MARGIN_BUF_LO = 15.0     # detik
-GOV_MARGIN_BUF_HI = 30.0     # detik (= BUFFER_CAP)
-# V41c: turun bertahap
-GOV_MAX_DOWN_STEP = 1        # turun maksimal 1 tingkat per keputusan...
-GOV_DOWN_FREE_BUFFER = 10.0  # ...kecuali buffer < 10s (boleh turun bebas)
+GOV_MARGIN_RATIO = 1.0     # V41b: bitrate target <= est (est sudah pesimis)
+GOV_MARGIN_USE_VOL = False # V41b: volatilitas tidak dipakai lagi di gate margin
 GOV_TREND_REL_MIN = -0.05  # trend/est minimum (turun maks 5% per segmen)
 GOV_EST_FLOOR = 0.1        # Mbps, lantai est pesimis
 
@@ -185,22 +152,14 @@ GAMMA = 0.99
 
 TRAIN_DIR = "./traces_folder/mahimahi_traces/train_traces"
 TEST_DIR = "./traces_folder/mahimahi_traces/test_traces"
-LOG_DIR_BASE = "./logs/rl_logs_v41c"
+LOG_DIR_BASE = "./logs/rl_logs_v41b"
 MODEL_DIR = "./models/"
-RUN_NAME_BASE = "hybrid_4bitrate_v41c_adaptive_governor"
+RUN_NAME_BASE = "hybrid_4bitrate_v41b_adaptive_governor"
 LOG_DIR = f"{LOG_DIR_BASE}_seed{SEED}/"
 RUN_NAME = f"{RUN_NAME_BASE}_seed{SEED}"
 
-# (label, target_mean, stress). target_mean None = native (level asli trace)
-EVAL_SCENARIOS = [
-    ("native", None, False),
-    ("2.5", 2.5, False),
-    ("3.5", 3.5, False),
-    ("4.5", 4.5, False),
-    ("stress_1.5", 1.5, True),
-    ("stress_0.8", 0.8, True),
-]
-PLOT_SCENARIOS = ["native", "3.5"]
+EVAL_MEANS = [0.8, 1.5, 2.5, 3.5]
+PLOT_MEAN = 1.5
 
 # QoE linear (ala Pensieve) — metrik netral, sama dengan ablation V40
 REBUF_PENALTY = max(BITRATES)
@@ -274,36 +233,25 @@ def buffer_requirement(target_idx, est_mbps, volatility):
     return PANIC_THRESHOLD + dl_pessimistic * GOV_SAFETY_FACTOR
 
 
-def margin_ratio(buffer_s):
-    """V41c: rasio margin naik linear dari 1.0 (buffer 15s) ke 1.3 (buffer 30s)."""
-    t = (buffer_s - GOV_MARGIN_BUF_LO) / (GOV_MARGIN_BUF_HI - GOV_MARGIN_BUF_LO)
-    t = min(max(t, 0.0), 1.0)
-    return GOV_MARGIN_RATIO_MIN + t * (GOV_MARGIN_RATIO_MAX - GOV_MARGIN_RATIO_MIN)
-
-
 def governor(buffer_s, target_idx, current_idx, est_mbps, volatility, trend):
     """
     Return dict:
       executed_idx : index yang benar-benar dieksekusi
       is_vetoed    : True kalau usulan upgrade ditolak (posisi tetap)
       clamped      : True kalau usulan upgrade dipotong ke +GOV_MAX_UP_STEP
-      down_clamped : True kalau usulan turun dipotong ke -GOV_MAX_DOWN_STEP (V41c)
       violated     : {"margin", "buffer", "trend"} gate yang gagal (kalau veto)
       panic        : True kalau rem darurat aktif
       buffer_req   : syarat buffer untuk usulan yang dicek (-1.0 kalau tidak dicek)
 
     Urutan:
       1. Panic   : buffer <= 5.1s -> paksa index 0
-      2. Turun   : maksimal -1 tingkat, kecuali buffer < 10s (turun bebas)  [V41c]
-      3. Tetap   : selalu diizinkan
-      4. Naik    : dipotong ke maksimal +1 tingkat, lalu dicek 3 gate
-                   (margin: bitrate <= est * margin_ratio(buffer))         [V41c]
+      2. Turun / tetap : selalu diizinkan
+      3. Naik    : dipotong ke maksimal +1 tingkat, lalu dicek 3 gate
     """
     out = {
         "executed_idx": target_idx,
         "is_vetoed": False,
         "clamped": False,
-        "down_clamped": False,
         "violated": {g: False for g in GATES},
         "panic": False,
         "buffer_req": -1.0,
@@ -313,15 +261,7 @@ def governor(buffer_s, target_idx, current_idx, est_mbps, volatility, trend):
         out.update(executed_idx=0, is_vetoed=target_idx > 0, panic=True)
         return out
 
-    if target_idx < current_idx:
-        if buffer_s < GOV_DOWN_FREE_BUFFER:
-            return out  # buffer tipis: boleh turun berapa tingkat pun
-        lowest = current_idx - GOV_MAX_DOWN_STEP
-        if target_idx < lowest:
-            out.update(executed_idx=lowest, down_clamped=True)
-        return out
-
-    if target_idx == current_idx:
+    if target_idx <= current_idx:
         return out
 
     proposed = min(target_idx, current_idx + GOV_MAX_UP_STEP)
@@ -330,7 +270,9 @@ def governor(buffer_s, target_idx, current_idx, est_mbps, volatility, trend):
     buffer_req = buffer_requirement(proposed, est_mbps, volatility)
     out["buffer_req"] = buffer_req
 
-    margin_cap = est_mbps * margin_ratio(buffer_s)
+    margin_cap = est_mbps * GOV_MARGIN_RATIO
+    if GOV_MARGIN_USE_VOL:
+        margin_cap /= (1.0 + volatility)
     margin_ok = BITRATES[proposed] <= margin_cap
     buffer_ok = buffer_s > buffer_req
     trend_ok = (trend / max(est_mbps, GOV_EST_FLOOR)) >= GOV_TREND_REL_MIN
@@ -475,13 +417,8 @@ class AbrEnvV41(gym.Env):
         trace_idx = options.get("trace_idx", int(rng.integers(len(self.traces))))
         name, raw = self.traces[trace_idx % len(self.traces)]
 
-        if options.get("native", False):
-            # V41c: level asli trace, tanpa skala
-            target_mean = float(raw.mean())
-            mbps = raw.copy()
-        else:
-            target_mean = options.get("target_mean", float(rng.uniform(*TRACE_MEAN_RANGE)))
-            mbps = raw * (target_mean / max(raw.mean(), 1e-9))
+        target_mean = options.get("target_mean", float(rng.uniform(*TRACE_MEAN_RANGE)))
+        mbps = raw * (target_mean / max(raw.mean(), 1e-9))
         start_t = 0.0 if "trace_idx" in options else float(rng.uniform(0, len(mbps)))
 
         self.link = NetworkLink(mbps, start_t)
@@ -566,7 +503,6 @@ class AbrEnvV41(gym.Env):
             "exec_idx": exec_idx,
             "is_vetoed": vetoed,
             "clamped": g["clamped"],
-            "down_clamped": g["down_clamped"],
             "veto_margin": vetoed and violated["margin"],
             "veto_buffer": vetoed and violated["buffer"],
             "veto_trend": vetoed and violated["trend"],
@@ -621,17 +557,13 @@ def export_contract(path):
             "min_delay_ms": EWMA_MIN_DELAY_MS,
         },
         "governor": {
-            "type": "adaptive_v41c",
+            "type": "adaptive_v41b",
             "panic_threshold_s": PANIC_THRESHOLD,
             "max_up_step": GOV_MAX_UP_STEP,
             "safety_factor": GOV_SAFETY_FACTOR,
             "vol_cap": GOV_VOL_CAP,
-            "margin_ratio_min": GOV_MARGIN_RATIO_MIN,
-            "margin_ratio_max": GOV_MARGIN_RATIO_MAX,
-            "margin_buffer_lo_s": GOV_MARGIN_BUF_LO,
-            "margin_buffer_hi_s": GOV_MARGIN_BUF_HI,
-            "max_down_step": GOV_MAX_DOWN_STEP,
-            "down_free_buffer_s": GOV_DOWN_FREE_BUFFER,
+            "margin_ratio": GOV_MARGIN_RATIO,
+            "margin_use_volatility": GOV_MARGIN_USE_VOL,
             "trend_rel_min": GOV_TREND_REL_MIN,
             "est_floor_mbps": GOV_EST_FLOOR,
         },
@@ -669,12 +601,11 @@ def train():
     ]
 
     print("=" * 60)
-    print(f"  ABR PPO V41c — margin ikut buffer + turun bertahap | seed {SEED}")
+    print(f"  ABR PPO V41b — PPO + Governor Adaptif (margin longgar) | seed {SEED}")
     print(f"  Obs     : {OBS_DIM} dim {OBS_ORDER}")
     print(f"  Bitrate : {BITRATES} Mbps | segmen {SEGMENT_DURATION}s | cap {BUFFER_CAP}s")
-    print(f"  Governor: naik +{GOV_MAX_UP_STEP} / turun -{GOV_MAX_DOWN_STEP} (bebas jika buffer < {GOV_DOWN_FREE_BUFFER:.0f}s) | "
-          f"safety x{GOV_SAFETY_FACTOR} | margin {GOV_MARGIN_RATIO_MIN}-{GOV_MARGIN_RATIO_MAX} "
-          f"(buffer {GOV_MARGIN_BUF_LO:.0f}-{GOV_MARGIN_BUF_HI:.0f}s) | trend {GOV_TREND_REL_MIN:+.0%}/seg")
+    print(f"  Governor: step +{GOV_MAX_UP_STEP} | safety x{GOV_SAFETY_FACTOR} | "
+          f"margin {GOV_MARGIN_RATIO}{' /(1+vol)' if GOV_MARGIN_USE_VOL else ''} | trend {GOV_TREND_REL_MIN:+.0%}/seg")
     print(f"  Veto    : {VETO_PENALTY}")
     print(f"  Steps   : {TOTAL_STEPS:,} | env paralel: {NUM_CPU}")
     print("=" * 60)
@@ -722,13 +653,8 @@ def rate_based_policy(obs, env):
 
 
 def run_episode(env, policy, trace_idx, target_mean):
-    """target_mean None = native (level asli trace)."""
-    options = {"trace_idx": trace_idx, "startup": True}
-    if target_mean is None:
-        options["native"] = True
-    else:
-        options["target_mean"] = target_mean
-    obs, _ = env.reset(seed=SEED, options=options)
+    obs, _ = env.reset(seed=SEED, options={
+        "trace_idx": trace_idx, "target_mean": target_mean, "startup": True})
     rows = []
     while True:
         action = policy(obs, env)
@@ -758,7 +684,6 @@ def summarize(df):
         # dari semua usulan upgrade, berapa persen yang ditolak
         "veto_of_upgrades": df["is_vetoed"].sum() / max(int(upgrade_req.sum()), 1),
         "clamp_rate": df["clamped"].mean(),
-        "down_clamp_rate": df["down_clamped"].mean(),
         "panic_steps": int(df["panic"].sum()),
         "qoe": qoe.mean(),
         "mean_reward": df["reward"].mean(),
@@ -784,7 +709,7 @@ def plot_episode(df_ppo, df_base, title, out_path):
     ax = axes[0]
     ax.plot(df_ppo.index, df_ppo["segment_tp"], color="steelblue", alpha=0.4, label="Throughput segmen")
     ax.plot(df_ppo.index, df_ppo["estimate_mbps"], color="gray", linestyle=":", label="EWMA estimate")
-    ax.step(df_ppo.index, df_ppo["bitrate"], where="post", color="black", linewidth=2.5, label="PPO V41c")
+    ax.step(df_ppo.index, df_ppo["bitrate"], where="post", color="black", linewidth=2.5, label="PPO V41b")
     ax.step(df_base.index, df_base["bitrate"], where="post", color="orange", linewidth=1.5,
             linestyle="--", label="Rate-based")
     for k, gname in enumerate(GATES):
@@ -797,10 +722,6 @@ def plot_episode(df_ppo, df_base, title, out_path):
     if clamp.any():
         ax.scatter(df_ppo.index[clamp], df_ppo["bitrate"][clamp] - 0.12,
                    color="teal", marker="s", s=25, label="Clamp +1", zorder=11)
-    dclamp = df_ppo["down_clamped"].astype(bool)
-    if dclamp.any():
-        ax.scatter(df_ppo.index[dclamp], df_ppo["bitrate"][dclamp] - 0.12,
-                   color="royalblue", marker="D", s=25, label="Clamp -1", zorder=11)
     for br in BITRATES:
         ax.axhline(br, linestyle="--", linewidth=0.8, alpha=0.4)
     ax.set_ylabel("Mbps")
@@ -814,7 +735,7 @@ def plot_episode(df_ppo, df_base, title, out_path):
     req = df_ppo["buffer_req"]
     checked = req >= 0  # -1.0 = governor tidak mengecek gate di langkah itu
     ax.scatter(df_ppo.index[checked], req[checked], color="crimson", s=12, alpha=0.7,
-               label="Syarat buffer upgrade (V41c)")
+               label="Syarat buffer upgrade (V41b)")
     ax.axhline(PANIC_THRESHOLD, color="red", linestyle="-.", label="Panic 5.1s")
     for i in df_ppo.index[df_ppo["stalling"] > 0]:
         ax.axvspan(i - 0.5, i + 0.5, color="red", alpha=0.3)
@@ -840,8 +761,8 @@ def plot_episode(df_ppo, df_base, title, out_path):
 def plot_gate_breakdown(agg, out_path):
     """Bar: berapa persen langkah yang di-veto oleh masing-masing gate, per skenario bandwidth."""
     ppo = agg.xs("PPO", level="policy")
-    labels = list(ppo.index)
-    x = np.arange(len(labels))
+    means = list(ppo.index)
+    x = np.arange(len(means))
     w = 0.25
     fig, axes = plt.subplots(1, 2, figsize=(14, 5))
 
@@ -850,9 +771,9 @@ def plot_gate_breakdown(agg, out_path):
         ax.bar(x + (k - 1) * w, ppo[f"veto_{gname}_rate"] * 100, w,
                color=GATE_COLORS[gname], label=gname, edgecolor="black", linewidth=0.4)
     ax.set_xticks(x)
-    ax.set_xticklabels(labels, rotation=15)
+    ax.set_xticklabels([f"{m} Mbps" for m in means])
     ax.set_ylabel("% langkah")
-    ax.set_title(f"Veto per gate (PPO V41c, seed {SEED})", fontweight="bold")
+    ax.set_title(f"Veto per gate (PPO V41b, seed {SEED})", fontweight="bold")
     ax.legend()
     ax.grid(axis="y", alpha=0.2)
 
@@ -861,12 +782,10 @@ def plot_gate_breakdown(agg, out_path):
            edgecolor="black", linewidth=0.4)
     ax.bar(x, ppo["veto_rate"] * 100, w, color="crimson", label="Di-veto",
            edgecolor="black", linewidth=0.4)
-    ax.bar(x + w, ppo["clamp_rate"] * 100, w, color="teal", label="Clamp naik",
-           edgecolor="black", linewidth=0.4)
-    ax.bar(x + 2 * w, ppo["down_clamp_rate"] * 100, w, color="royalblue", label="Clamp turun",
+    ax.bar(x + w, ppo["clamp_rate"] * 100, w, color="teal", label="Di-clamp",
            edgecolor="black", linewidth=0.4)
     ax.set_xticks(x)
-    ax.set_xticklabels(labels, rotation=15)
+    ax.set_xticklabels([f"{m} Mbps" for m in means])
     ax.set_ylabel("% langkah")
     ax.set_title("Usulan upgrade vs intervensi governor", fontweight="bold")
     ax.legend()
@@ -891,23 +810,16 @@ def evaluate(model_path):
 
     records = []
     step_logs = []
-    print("Rata-rata native trace test (Mbps):")
-    for name, raw in test_traces:
-        print(f"   {name:28s} {raw.mean():.2f}")
-
-    for i, (name, raw) in enumerate(test_traces):
-        for label, m, stress in EVAL_SCENARIOS:
-            mean_used = float(raw.mean()) if m is None else m
-            meta = {"trace": name, "scenario": label, "stress": stress, "mean_mbps": mean_used}
+    for i, (name, _) in enumerate(test_traces):
+        for m in EVAL_MEANS:
             df_ppo = run_episode(env, ppo_policy, i, m)
             df_base = run_episode(env, rate_based_policy, i, m)
-            records.append({**meta, "policy": "PPO", **summarize(df_ppo)})
-            records.append({**meta, "policy": "RateBased", **summarize(df_base)})
-            step_logs.append(df_ppo.assign(**meta, policy="PPO"))
-            if label in PLOT_SCENARIOS:
-                title = f"{name} @ {label} ({mean_used:.2f} Mbps) (V41c, seed {SEED})"
-                plot_episode(df_ppo, df_base, title,
-                             os.path.join(plot_dir, f"{name}_{label}.png"))
+            records.append({"trace": name, "mean_mbps": m, "policy": "PPO", **summarize(df_ppo)})
+            records.append({"trace": name, "mean_mbps": m, "policy": "RateBased", **summarize(df_base)})
+            step_logs.append(df_ppo.assign(trace=name, mean_mbps=m, policy="PPO"))
+            if m == PLOT_MEAN:
+                plot_episode(df_ppo, df_base, f"{name} @ mean {m} Mbps (V41b, seed {SEED})",
+                             os.path.join(plot_dir, f"{name}_{m}.png"))
         print(f"   ✅ {name}")
 
     summary = pd.DataFrame(records)
@@ -917,13 +829,13 @@ def evaluate(model_path):
         os.path.join(LOG_DIR, "eval_steps_ppo.csv"), index=False)
 
     main_cols = ["avg_bitrate", "total_stall_s", "stall_events", "switches", "qoe"]
-    gov_cols = ["upgrade_req_rate", "veto_rate", "veto_of_upgrades", "clamp_rate", "down_clamp_rate",
+    gov_cols = ["upgrade_req_rate", "veto_rate", "veto_of_upgrades", "clamp_rate",
                 "veto_margin_rate", "veto_buffer_rate", "veto_trend_rate"]
-    agg = summary.groupby(["scenario", "policy"], sort=False)[main_cols + gov_cols].mean()
+    agg = summary.groupby(["mean_mbps", "policy"])[main_cols + gov_cols].mean()
     agg.to_csv(os.path.join(LOG_DIR, "eval_aggregate.csv"))
     plot_gate_breakdown(agg, os.path.join(LOG_DIR, "gate_breakdown.png"))
 
-    print("\n📊 Performa (rata-rata per trace) — native/2.5/3.5/4.5 = utama, stress_* = stress test:")
+    print("\n📊 Performa (rata-rata per trace):")
     print(agg[main_cols].round(3).to_string())
     print("\n🛡️ Intervensi governor (fraksi langkah):")
     print(agg[gov_cols].round(3).to_string())
@@ -942,7 +854,7 @@ def set_seed(seed):
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Train + eval PPO ABR V41c")
+    parser = argparse.ArgumentParser(description="Train + eval PPO ABR V41b")
     parser.add_argument("--seed", type=int, default=SEED, help="seed training (mis. 42, 43, 44)")
     parser.add_argument("--eval-only", metavar="MODEL_PATH",
                         help="lewati training, langsung evaluasi model .zip ini (tanpa ekstensi)")

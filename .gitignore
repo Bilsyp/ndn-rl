@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Output yang dibuat ulang oleh script (bukan sumber)
+logs/
+
+# Data trace training (besar, simpan di luar git)
+traces_folder/
+
+# Env lokal
+.env
