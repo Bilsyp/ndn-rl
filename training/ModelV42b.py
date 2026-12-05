@@ -34,13 +34,13 @@ Penamaan:  v42b_{variant}_s{seed}
   Kontrak obs/aksi identik V42 -> ONNX bisa langsung dipakai abr-ndnv6.js.
 
 Cara jalan:
-    python ModelV42b.py train  --variants gov pure --seeds 42
-    python ModelV42b.py eval   --specs gov pure v42-gov v42-pure rate@gov --seeds 42
-    python ModelV42b.py export --variants gov pure --seeds 42
-    python ModelV42b.py all    --variants gov pure --seeds 42
+    python training/ModelV42b.py train  --variants gov pure --seeds 42
+    python training/ModelV42b.py eval   --specs gov pure v42-gov v42-pure rate@gov --seeds 42
+    python training/ModelV42b.py export --variants gov pure --seeds 42
+    python training/ModelV42b.py all    --variants gov pure --seeds 42
 
     Override folder trace (opsional):
-    python ModelV42b.py all --train-dir PATH --test-dir PATH
+    python training/ModelV42b.py all --train-dir PATH --test-dir PATH
 =============================================================================
 """
 
