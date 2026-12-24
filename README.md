@@ -21,6 +21,7 @@ ndn-rl/
 │   └── v42/
 │       ├── deploy/           # <model>.onnx + <model>_contract.json  ← dibaca server
 │       └── v42_<variant>_s<seed>/   # final.zip, best/, ckpt/, vecnormalize.pkl
+├── pensieve-ppo/             # port Godka/Pensieve-PPO (pure, tanpa governor), lihat README di dalamnya
 └── archive/
     └── ModelV42_snapshot_lama.py   # versi ModelV42 sebelum spec R/BB/RG ditambahkan
 ```

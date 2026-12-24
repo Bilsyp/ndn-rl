@@ -12,3 +12,8 @@ traces_folder/
 
 # Env lokal
 .env
+
+# pensieve-ppo: trace dan checkpoint berkala (best.pth / final.pth / deploy tetap boleh di-commit)
+pensieve-ppo/data/traces/*/*
+!pensieve-ppo/data/traces/*/.gitkeep
+pensieve-ppo/models/*/nn_model_ep_*.pth
