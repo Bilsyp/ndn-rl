@@ -1,0 +1,107 @@
+"""
+evaluate.py — evaluasi bersama semua policy di environment V43 dengan QoE linear yang sama.
+
+Spec: <nama>@<mode>
+  nama : rate | buffer | nama run (mis. v43_gov_r1_s42, v42_pure_s42)  -> model dicari di models/<family>/<run>/
+  mode : gov | nogov | panic (default: sesuai varian pada nama run; heuristik wajib eksplisit)
+Contoh: rate@nogov  v42_pure_s42@nogov  v43_pure_r1_s42  v43_pure_r1_s42@gov  v43_gov_r1_s42@nogov
+
+Model V42 aman dievaluasi di sini: observation 6 fitur & indeks aksi identik, hanya dunia & ladder yang beda.
+"""
+import os
+import re
+
+import numpy as np
+import pandas as pd
+
+from . import config as cfg
+from .environment import AbrEnvV43
+from .heuristics import HEURISTIC_POLICIES
+from .media_assets import MediaAssets
+from .network import load_traces
+from .reward import qoe_linear
+
+MODE_TOKENS = {"gov": "full", "nogov": "none", "panic": "panic"}
+
+
+def _model_path(run):
+    family = run.split("_")[0]
+    base = os.path.join(cfg.REPO_ROOT, "models", family, run)
+    for p in (os.path.join(base, "best", "best_model"), os.path.join(base, "final")):
+        if os.path.exists(p + ".zip"):
+            return p
+    return None
+
+
+def parse_spec(spec):
+    name, _, mode = spec.partition("@")
+    if name in HEURISTIC_POLICIES:
+        if not mode:
+            raise ValueError(f"'{spec}': heuristik butuh @mode (mis. {name}@nogov)")
+        return name, MODE_TOKENS[mode]
+    m = re.match(r"^v\d+_(gov|pure)_", name)
+    if not m:
+        raise ValueError(f"Spec '{spec}' tidak dikenal")
+    return name, MODE_TOKENS[mode] if mode else cfg.VARIANTS[m.group(1)]
+
+
+def load_policy(name):
+    if name in HEURISTIC_POLICIES:
+        return HEURISTIC_POLICIES[name]
+    from stable_baselines3 import PPO
+    path = _model_path(name)
+    if path is None:
+        return None
+    model = PPO.load(path, device="cpu")
+    return lambda obs, env: int(model.predict(obs, deterministic=True)[0])
+
+
+def run_episode(env, policy, trace_idx, target_mean, scale_mode):
+    obs, _ = env.reset(seed=cfg.EVAL_RESET_SEED, options={
+        "trace_idx": trace_idx, "startup": True, "target_mean": target_mean, "scale_mode": scale_mode})
+    rows = []
+    while True:
+        obs, _, term, trunc, info = env.step(policy(obs, env))
+        rows.append({k: v for k, v in info.items() if k != "reward_breakdown"})
+        if term or trunc:
+            return pd.DataFrame(rows)
+
+
+def summarize(df, rebuf_penalty):
+    q = df["bitrate"].to_numpy()
+    q_prev = np.concatenate([[q[0]], q[:-1]])
+    qoe = np.mean([qoe_linear(a, b, s, rebuf_penalty) for a, b, s in zip(q, q_prev, df["stalling"])])
+    return {
+        "qoe": qoe, "avg_bitrate": q.mean(), "total_stall_s": df["stalling"].sum(),
+        "stall_events": int((df["stalling"] > 0).sum()), "startup_delay_s": df["startup_delay"].sum(),
+        "switches": int((df["exec_idx"].diff().abs() > 0).sum()),
+        "veto_rate": df["is_vetoed"].mean(), "panic_steps": int(df["panic"].sum()),
+        "avg_buffer": df["buffer"].mean(), "min_buffer": df["buffer"].min(),
+    }
+
+
+def evaluate(specs, traces=None, rebuf_penalty=cfg.REBUF_PENALTY, scenarios=None, out_csv=None):
+    traces = traces or load_traces(cfg.TEST_DIR)
+    if not traces:
+        raise RuntimeError(f"Trace test kosong di {cfg.TEST_DIR}")
+    assets = MediaAssets()
+    scenarios = scenarios or cfg.EVAL_SCENARIOS
+    rows = []
+    for spec in specs:
+        name, gov_mode = parse_spec(spec)
+        policy = load_policy(name)
+        if policy is None:
+            print(f"Model {name} tidak ditemukan, dilewati")
+            continue
+        env = AbrEnvV43(traces, gov_mode=gov_mode, reward_mode="r1", episode_mode="full",
+                        rebuf_penalty=rebuf_penalty, assets=assets)
+        for label, mean in scenarios:
+            scale = "native" if mean is None else "scaled"
+            per_trace = [summarize(run_episode(env, policy, i, mean, scale), rebuf_penalty)
+                         for i in range(len(traces))]
+            rows.append({"spec": spec, "scenario": label, **pd.DataFrame(per_trace).mean().to_dict()})
+    df = pd.DataFrame(rows)
+    if out_csv:
+        os.makedirs(os.path.dirname(out_csv), exist_ok=True)
+        df.to_csv(out_csv, index=False)
+    return df

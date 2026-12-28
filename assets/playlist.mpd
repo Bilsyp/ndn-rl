@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--Generated with https://github.com/shaka-project/shaka-packager version v3.4.2-c819dea-release-->
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="urn:mpeg:dash:schema:mpd:2011 DASH-MPD.xsd" profiles="urn:mpeg:dash:profile:isoff-live:2011" minBufferTime="PT2S" type="static" mediaPresentationDuration="PT235.035004S">
+  <Period id="0">
+    <AdaptationSet id="0" contentType="audio" lang="en" segmentAlignment="true">
+      <Representation id="0" bandwidth="130155" codecs="vorbis" mimeType="audio/webm" audioSamplingRate="44100">
+        <AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="2"/>
+        <SegmentTemplate timescale="1000000" presentationTimeOffset="36000" initialization="audio/init.webm" media="audio/$Number%08d$.webm" startNumber="1">
+          <SegmentTimeline>
+            <S t="0" d="5000000"/>
+            <S t="5000000" d="5017000"/>
+            <S t="10017000" d="4992000"/>
+            <S t="15009000" d="5013000"/>
+            <S t="20022000" d="4998000" r="1"/>
+            <S t="30018000" d="4983000"/>
+            <S t="35001000" d="5001000" r="16"/>
+            <S t="120018000" d="4984000"/>
+            <S t="125002000" d="5015000" r="1"/>
+            <S t="135032000" d="4976000"/>
+            <S t="140008000" d="5009000" r="1"/>
+            <S t="150026000" d="4985000"/>
+            <S t="155011000" d="5007000"/>
+            <S t="160018000" d="4986000"/>
+            <S t="165004000" d="5001000" r="11"/>
+            <S t="225016000" d="4984000"/>
+            <S t="230000000" d="5018000"/>
+            <S t="235018000" d="173000"/>
+          </SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="1" contentType="video" maxWidth="1280" maxHeight="720" frameRate="1000000/33000" segmentAlignment="true" par="16:9">
+      <Representation id="1" bandwidth="400643" codecs="vp09.00.20.08.00.01.01.01.01" mimeType="video/webm" sar="427:426" width="426" height="240">
+        <SegmentTemplate timescale="1000000" presentationTimeOffset="36000" initialization="240/init.webm" media="240/$Number%08d$.webm" startNumber="1">
+          <SegmentTimeline>
+            <S t="36000" d="5000000" r="5"/>
+            <S t="30036000" d="5035000" r="1"/>
+            <S t="40106000" d="4975000" r="1"/>
+            <S t="50056000" d="5035000" r="1"/>
+            <S t="60126000" d="4975000" r="1"/>
+            <S t="70076000" d="5035000" r="1"/>
+            <S t="80146000" d="4975000" r="1"/>
+            <S t="90096000" d="5035000" r="1"/>
+            <S t="100166000" d="4975000" r="1"/>
+            <S t="110116000" d="5035000" r="1"/>
+            <S t="120186000" d="4975000" r="1"/>
+            <S t="130136000" d="5035000" r="1"/>
+            <S t="140206000" d="4975000" r="1"/>
+            <S t="150156000" d="5035000" r="1"/>
+            <S t="160226000" d="4975000" r="1"/>
+            <S t="170176000" d="5035000" r="1"/>
+            <S t="180246000" d="4975000" r="1"/>
+            <S t="190196000" d="5035000" r="1"/>
+            <S t="200266000" d="4975000" r="1"/>
+            <S t="210216000" d="5035000" r="1"/>
+            <S t="220286000" d="4975000" r="1"/>
+            <S t="230236000" d="4835000"/>
+          </SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+      <Representation id="2" bandwidth="2901659" codecs="vp09.00.31.08.00.01.01.01.01" mimeType="video/webm" sar="1:1" width="1280" height="720">
+        <SegmentTemplate timescale="1000000" presentationTimeOffset="36000" initialization="720/init.webm" media="720/$Number%08d$.webm" startNumber="1">
+          <SegmentTimeline>
+            <S t="36000" d="5000000" r="5"/>
+            <S t="30036000" d="5035000" r="1"/>
+            <S t="40106000" d="4975000" r="1"/>
+            <S t="50056000" d="5035000" r="1"/>
+            <S t="60126000" d="4975000" r="1"/>
+            <S t="70076000" d="5035000" r="1"/>
+            <S t="80146000" d="4975000" r="1"/>
+            <S t="90096000" d="5035000" r="1"/>
+            <S t="100166000" d="4975000" r="1"/>
+            <S t="110116000" d="5035000" r="1"/>
+            <S t="120186000" d="4975000" r="1"/>
+            <S t="130136000" d="5035000" r="1"/>
+            <S t="140206000" d="4975000" r="1"/>
+            <S t="150156000" d="5035000" r="1"/>
+            <S t="160226000" d="4975000" r="1"/>
+            <S t="170176000" d="5035000" r="1"/>
+            <S t="180246000" d="4975000" r="1"/>
+            <S t="190196000" d="5035000" r="1"/>
+            <S t="200266000" d="4975000" r="1"/>
+            <S t="210216000" d="5035000" r="1"/>
+            <S t="220286000" d="4975000" r="1"/>
+            <S t="230236000" d="4835000"/>
+          </SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+      <Representation id="3" bandwidth="1395554" codecs="vp09.00.30.08.00.01.01.01.01" mimeType="video/webm" sar="853:854" width="854" height="480">
+        <SegmentTemplate timescale="1000000" presentationTimeOffset="36000" initialization="480/init.webm" media="480/$Number%08d$.webm" startNumber="1">
+          <SegmentTimeline>
+            <S t="36000" d="5000000" r="5"/>
+            <S t="30036000" d="5035000" r="1"/>
+            <S t="40106000" d="4975000" r="1"/>
+            <S t="50056000" d="5035000" r="1"/>
+            <S t="60126000" d="4975000" r="1"/>
+            <S t="70076000" d="5035000" r="1"/>
+            <S t="80146000" d="4975000" r="1"/>
+            <S t="90096000" d="5035000" r="1"/>
+            <S t="100166000" d="4975000" r="1"/>
+            <S t="110116000" d="5035000" r="1"/>
+            <S t="120186000" d="4975000" r="1"/>
+            <S t="130136000" d="5035000" r="1"/>
+            <S t="140206000" d="4975000" r="1"/>
+            <S t="150156000" d="5035000" r="1"/>
+            <S t="160226000" d="4975000" r="1"/>
+            <S t="170176000" d="5035000" r="1"/>
+            <S t="180246000" d="4975000" r="1"/>
+            <S t="190196000" d="5035000" r="1"/>
+            <S t="200266000" d="4975000" r="1"/>
+            <S t="210216000" d="5035000" r="1"/>
+            <S t="220286000" d="4975000" r="1"/>
+            <S t="230236000" d="4835000"/>
+          </SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+      <Representation id="4" bandwidth="711692" codecs="vp09.00.21.08.00.01.01.01.01" mimeType="video/webm" sar="1:1" width="640" height="360">
+        <SegmentTemplate timescale="1000000" presentationTimeOffset="36000" initialization="360/init.webm" media="360/$Number%08d$.webm" startNumber="1">
+          <SegmentTimeline>
+            <S t="36000" d="5000000" r="5"/>
+            <S t="30036000" d="5035000" r="1"/>
+            <S t="40106000" d="4975000" r="1"/>
+            <S t="50056000" d="5035000" r="1"/>
+            <S t="60126000" d="4975000" r="1"/>
+            <S t="70076000" d="5035000" r="1"/>
+            <S t="80146000" d="4975000" r="1"/>
+            <S t="90096000" d="5035000" r="1"/>
+            <S t="100166000" d="4975000" r="1"/>
+            <S t="110116000" d="5035000" r="1"/>
+            <S t="120186000" d="4975000" r="1"/>
+            <S t="130136000" d="5035000" r="1"/>
+            <S t="140206000" d="4975000" r="1"/>
+            <S t="150156000" d="5035000" r="1"/>
+            <S t="160226000" d="4975000" r="1"/>
+            <S t="170176000" d="5035000" r="1"/>
+            <S t="180246000" d="4975000" r="1"/>
+            <S t="190196000" d="5035000" r="1"/>
+            <S t="200266000" d="4975000" r="1"/>
+            <S t="210216000" d="5035000" r="1"/>
+            <S t="220286000" d="4975000" r="1"/>
+            <S t="230236000" d="4835000"/>
+          </SegmentTimeline>
+        </SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>

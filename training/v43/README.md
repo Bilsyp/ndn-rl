@@ -1,0 +1,44 @@
+# Model V43 (opsi A: standalone policy, tanpa memoization)
+
+V43 = V42 + environment berbasis aset video nyata. Observation 6 fitur, estimator EWMA, algoritma governor,
+dan hyperparameter PPO **tidak diubah**. Memoization sengaja belum masuk: policy standalone diuji dulu,
+memoization dievaluasi sesudahnya (Phase 8).
+
+## Yang berubah dari V42
+| Komponen | V42 | V43 |
+| --- | --- | --- |
+| Ukuran unduhan | `BITRATE x 5 dtk` | ukuran segmen nyata `segment_sizes.json` (+ audio) |
+| Durasi segmen | 5 dtk tetap | `segment_durations.json` (4.835–5.035) |
+| Ladder (governor, reward, baseline) | 0.55/0.95/1.67/3.40 | nominal MPD 0.40/0.71/1.40/2.90 |
+| Episode | 100 langkah, truncation | 47 segmen, akhir video = `terminated` |
+| Posisi awal | selalu mulai segmen ke-0 | startup di segmen 0, atau mid-start dengan indeks segmen konsisten + warmup dari segmen sebelumnya |
+| Trace | rescale tiap episode | `scaled` (default training) atau `native` |
+| Reward | V41c | `r0` (legacy), `r1` (QoE linear), `r2` (QoE + hinge buffer) |
+| Evaluasi | custom | QoE linear bersama (`reward.qoe_linear`), semua model dievaluasi di environment yang sama |
+
+## Catatan desain (hasil analisis plan)
+* Aksi diurutkan menurut bandwidth MPD: 240p=id 1, 360p=id 4, 480p=id 3, 720p=id 2. Ukuran dicari lewat label, bukan urutan XML.
+* Beban V42 vs nyata (rata-rata video): 240p 2.0x, 360p 1.74x, 480p 1.6x, 720p 1.54x.
+* Audio (130155 bps) ditambahkan ke tiap unduhan sebagai estimasi `bps x durasi` (47% beban 240p, 6% beban 720p).
+  Taruh `assets/audio_sizes.json` (`{"bytes": [...]}`, satu per segmen video) untuk memakai ukuran nyata.
+  Timeline audio MPD sebenarnya 48 segmen, jadi pemetaan 1:1 ke segmen video hanya aproksimasi.
+* Segmen terakhir bernilai ~0.4x ukuran segmen normal padahal durasinya tercatat 4.835 dtk (kemungkinan anomali aset; cek dengan ffprobe).
+* `REBUF_PENALTY = 3.4` (kontinuitas dengan QoE V42; max ladder MPD hanya 2.9, Pensieve memakai 4.3). Ubah via `--rebuf-penalty`.
+  Rasio stall:kualitas R1 jauh lebih rendah dari R0 (~1.2:1 vs ~13:1), jadi stall pada varian pure kemungkinan naik.
+* R2: `-w * max(0, 10 - buffer) / 10` (maks = `w`, default 0.5), nilai `w` belum final.
+* Veto penalty: selalu di R0; di R1/R2 hanya dengan `--veto-penalty`.
+* Governor: threshold identik, tapi ladder/durasi dioper sebagai argumen. Gerbang margin/buffer jadi ~15% lebih permisif
+  di 720p, jadi hasil gate tidak langsung sebanding dengan V42.
+* Best model dipilih dengan QoE linear di validasi (bukan reward training masing-masing kandidat).
+
+## Pakai
+```
+python training/verify_v43.py                                      # aset + environment, tanpa trace
+python training/ModelV43.py train --variants pure --rewards r0 r1 r2 --seeds 42 --steps 1000000
+python training/ModelV43.py eval  --specs rate@nogov buffer@nogov v42_pure_s42@nogov v43_pure_r1_s42
+```
+`v42_pure_s4x` bisa langsung dievaluasi di environment V43 (obs & aksi identik) tanpa training ulang.
+
+## Belum ada
+Export ONNX + contract per-family untuk client (`shared/contract.js` masih hardcode ladder V42), audio nyata,
+kalibrasi sim↔real (concurrency 4 di client NDN belum dimodelkan), dan hasil training (trace Mahimahi di-gitignore).
