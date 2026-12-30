@@ -97,6 +97,40 @@ def main():
     g = governor(ladder, 5.0, 25.0, 3, 1, 5.0, 0.0, 0.0)
     check("governor clamp naik maks 1 step", g["executed_idx"] == 2 and g["clamped"])
 
+    # ---- ablasi governor & kontrafaktual ---------------------------------------------------------
+    from v43.evaluate import paired_table, parse_spec
+    import pandas as pd
+    check("parse_spec ablasi", parse_spec("v43_pure_r1_s42@gov:margin=actual,no-trend")[2]
+          == {"margin_load": "actual", "disable": ("trend",)})
+    try:
+        parse_spec("v43_pure_r1_s42@nogov:no-margin")
+        check("ablasi tanpa governor ditolak", False)
+    except ValueError:
+        check("ablasi tanpa governor ditolak", True)
+    est, buf = 2.0, 18.0
+    g0 = governor(ladder, 5.0, buf, 3, 2, est, 0.0, 0.0)
+    g1 = governor(ladder, 5.0, buf, 3, 2, est, 0.0, 0.0, {"disable": ("margin",)})
+    check("default: margin memveto 720p (est 2.0)", g0["is_vetoed"] and g0["violated"]["margin"])
+    check("no-margin: gerbang margin dilewati", not g1["violated"]["margin"])
+    loads = np.array([0.3, 0.6, 1.2, 1.9])     # beban nyata < nominal
+    g2 = governor(ladder, 5.0, buf, 3, 2, est, 0.0, 0.0, {"margin_load": "actual"}, loads)
+    check("margin=actual: beban 1.9 <= est*ratio -> margin lolos", not g2["violated"]["margin"])
+    cfe = AbrEnvV43(const_trace(2.0), gov_mode="none", reward_mode="r1", episode_mode="train",
+                    log_counterfactual=True)
+    cfe.reset(options={"trace_idx": 0, "scale_mode": "native", "startup": False, "start_segment": 10})
+    cfe.buffer = 3.0
+    _, _, _, _, inf = cfe.step(3)
+    check("kontrafaktual: 720p stall, 240p tidak", inf["stalling"] > 0 and inf["stall_if_240p"] == 0.0,
+          f"(stall {inf['stalling']:.2f}, cf {inf['stall_if_240p']:.2f})")
+    cfe.reset(options={"trace_idx": 0, "scale_mode": "native", "startup": False, "start_segment": 10})
+    cfe.buffer = 3.0
+    _, _, _, _, inf0 = cfe.step(0)
+    check("kontrafaktual untuk level 0 = stall sebenarnya", abs(inf0["stalling"] - inf0["stall_if_240p"]) < 1e-9)
+    ep = pd.DataFrame([{"spec": sp, "scenario": "s", "trace_idx": t, "offset": 0, "qoe": q + (0.5 if sp == "B" else 0)}
+                       for sp in ("A", "B") for t, q in enumerate([1.0, 2.0, 3.0, 4.0])])
+    pt = paired_table(ep, "A", metrics=["qoe"])
+    check("paired_table: selisih berpasangan", abs(pt["mean_diff"].iloc[0] - 0.5) < 1e-9 and pt["n"].iloc[0] == 4)
+
     # ---- fuzz --------------------------------------------------------------------------------
     rng = np.random.default_rng(0)
     traces = [(f"t{i}", np.abs(rng.normal(2.5, 1.5, 300)) + 0.05) for i in range(6)]

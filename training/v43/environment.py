@@ -28,12 +28,15 @@ class AbrEnvV43(gym.Env):
 
     def __init__(self, traces, gov_mode="full", reward_mode="r1", assets=None, scale_mode="scaled",
                  episode_mode="train", rebuf_penalty=cfg.REBUF_PENALTY, veto_penalty=False,
-                 r2_weight=cfg.R2_BUFFER_WEIGHT):
+                 r2_weight=cfg.R2_BUFFER_WEIGHT, gov_opts=None, log_counterfactual=False):
         """
         gov_mode     : full | panic | none
         reward_mode  : r0 | r1 | r2
         scale_mode   : scaled (default training) | native
         episode_mode : "train" -> startup acak (STARTUP_PROB) / mid-start acak; "full" -> selalu playback penuh dari awal.
+        gov_opts     : opsi ablasi governor (lihat governor.governor); None = governor V42 persis. Hanya untuk evaluasi.
+        log_counterfactual : tambahkan info["stall_if_240p"] (stall pada langkah ini seandainya level 0 dipilih,
+                             simulasi link yang sama dari titik waktu yang sama). Satu simulasi unduhan ekstra per langkah.
         """
         super().__init__()
         assert traces, "List trace kosong"
@@ -48,6 +51,8 @@ class AbrEnvV43(gym.Env):
         self.rebuf_penalty = rebuf_penalty
         self.veto_penalty = veto_penalty
         self.r2_weight = r2_weight
+        self.gov_opts = gov_opts
+        self.log_counterfactual = log_counterfactual
         self.assets = assets or MediaAssets()
         self.ladder = self.assets.nominal_mbps          # referensi bitrate (governor, reward, heuristik)
         self.num_segments = self.assets.num_segments
@@ -134,14 +139,22 @@ class AbrEnvV43(gym.Env):
         vol = self.bw.volatility()
         trend = compute_trend(self.tp_history)
 
+        loads = None
+        if self.gov_opts:
+            loads = np.array([self.assets.segment_megabits(a, seg) / seg_dur for a in range(cfg.NUM_ACTIONS)])
         g = apply_gov_mode(self.gov_mode, self.ladder, seg_dur, buffer, target_idx, prev_idx,
-                           est_mbps, vol, trend)
+                           est_mbps, vol, trend, self.gov_opts, loads)
         exec_idx = g["executed_idx"]
         panic = g["panic"]
         vetoed = g["is_vetoed"] and not panic
         violated = g["violated"]
 
+        t_before = self.link.t
         dt, seg_tp = self._download(exec_idx, seg)
+        stall_cf = None
+        if self.log_counterfactual:
+            cf_dt = NetworkLink(self.link.mbps, t_before).download(self.assets.segment_megabits(0, seg))
+            stall_cf = 0.0 if self.is_startup else max(0.0, cf_dt - buffer)
 
         stall = max(0.0, dt - buffer)
         new_buffer = max(0.0, buffer - dt) + seg_dur
@@ -177,4 +190,6 @@ class AbrEnvV43(gym.Env):
             "segment_tp": seg_tp, "estimate_mbps": self._est_mbps(), "volatility": vol, "trend": trend,
             "reward_breakdown": parts,
         }
+        if stall_cf is not None:
+            info["stall_if_240p"] = stall_cf
         return self._obs(), reward, terminated, False, info

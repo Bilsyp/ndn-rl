@@ -39,6 +39,8 @@ def main():
     e.add_argument("--offsets", type=int, default=1,
                    help="titik awal per trace (default 1 = detik 0, sama seperti eval lama). "
                         "Pakai 10 untuk menekan derau: 10x episode, kolom *_sem = standard error")
+    e.add_argument("--baseline", default=None,
+                   help="spec pembanding: cetak selisih berpasangan (episode sama) semua spec lain - baseline, dengan SE")
     e.add_argument("--dump-steps", nargs="?", const=os.path.join(cfg.LOG_ROOT, "results", "eval_v43_steps.csv"),
                    default=None, help="tulis log per-step (spec, scenario, trace, segmen, target/exec idx, buffer, "
                                       "stall, veto/clamp/panic, estimasi) ke CSV ini")
@@ -55,11 +57,18 @@ def main():
         import pandas as pd
         from v43.evaluate import evaluate
         pd.set_option("display.width", 200)
-        df = evaluate(a.specs, rebuf_penalty=a.rebuf_penalty, out_csv=a.out, steps_csv=a.dump_steps, offsets=a.offsets)
+        df = evaluate(a.specs, rebuf_penalty=a.rebuf_penalty, out_csv=a.out, steps_csv=a.dump_steps, offsets=a.offsets,
+                      episodes_csv=a.out.replace(".csv", "_episodes.csv"))
         print(df.round(3).to_string(index=False))
         print(f"\nCSV: {a.out}")
+        print(f"Per episode (untuk selisih berpasangan): {a.out.replace('.csv', '_episodes.csv')}")
         if a.dump_steps:
             print(f"Log per-step: {a.dump_steps}")
+        if a.baseline:
+            from v43.evaluate import paired_table
+            eps = pd.read_csv(a.out.replace(".csv", "_episodes.csv"))
+            print(f"\nSelisih berpasangan vs {a.baseline} (z>2 bertanda *):")
+            print(paired_table(eps, a.baseline).round(3).to_string(index=False))
 
 
 if __name__ == "__main__":

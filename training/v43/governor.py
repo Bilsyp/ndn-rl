@@ -9,9 +9,10 @@ jadi hasil gate V43 tidak langsung sebanding dengan V42 meskipun logikanya sama.
 from . import config as cfg
 
 
-def buffer_requirement(ladder, target_idx, est_mbps, volatility, seg_duration):
+def buffer_requirement(ladder, target_idx, est_mbps, volatility, seg_duration, load_mbps=None):
     est_pessimistic = max(est_mbps * (1.0 - min(volatility, cfg.GOV_VOL_CAP)), cfg.GOV_EST_FLOOR)
-    dl_pessimistic = ladder[target_idx] * seg_duration / est_pessimistic
+    load = ladder[target_idx] if load_mbps is None else load_mbps
+    dl_pessimistic = load * seg_duration / est_pessimistic
     return cfg.PANIC_THRESHOLD + dl_pessimistic * cfg.GOV_SAFETY_FACTOR
 
 
@@ -26,7 +27,20 @@ def passthrough(target_idx):
             "violated": {g: False for g in cfg.GATES}, "panic": False, "buffer_req": -1.0}
 
 
-def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend):
+GOV_OPTION_KEYS = {"disable", "margin_load", "buffer_load"}
+
+
+def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
+             opts=None, loads=None):
+    """
+    opts (HANYA untuk ablasi evaluasi; default None = governor V42 persis):
+      disable     : subset {"margin","buffer","trend"} -> gerbang itu selalu lolos
+      margin_load : "nominal" (default, ladder MPD) | "actual" (beban segmen berikutnya = byte video+audio / durasi)
+      buffer_load : idem, untuk estimasi waktu unduh di gerbang buffer
+    loads: beban aktual (Mbps) tiap level untuk segmen berikutnya; wajib kalau ada *_load == "actual".
+    """
+    opts = opts or {}
+    disable = set(opts.get("disable", ()))
     out = passthrough(target_idx)
 
     if buffer_s <= cfg.PANIC_THRESHOLD:
@@ -47,12 +61,14 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
     proposed = min(target_idx, current_idx + cfg.GOV_MAX_UP_STEP)
     out["clamped"] = proposed != target_idx
 
-    buffer_req = buffer_requirement(ladder, proposed, est_mbps, volatility, seg_duration)
+    buffer_load = loads[proposed] if opts.get("buffer_load", "nominal") == "actual" else None
+    buffer_req = buffer_requirement(ladder, proposed, est_mbps, volatility, seg_duration, buffer_load)
     out["buffer_req"] = buffer_req
 
-    margin_ok = ladder[proposed] <= est_mbps * margin_ratio(buffer_s)
-    buffer_ok = buffer_s > buffer_req
-    trend_ok = (trend / max(est_mbps, cfg.GOV_EST_FLOOR)) >= cfg.GOV_TREND_REL_MIN
+    margin_ref = loads[proposed] if opts.get("margin_load", "nominal") == "actual" else ladder[proposed]
+    margin_ok = margin_ref <= est_mbps * margin_ratio(buffer_s) or "margin" in disable
+    buffer_ok = buffer_s > buffer_req or "buffer" in disable
+    trend_ok = (trend / max(est_mbps, cfg.GOV_EST_FLOOR)) >= cfg.GOV_TREND_REL_MIN or "trend" in disable
 
     if margin_ok and buffer_ok and trend_ok:
         out["executed_idx"] = proposed
@@ -63,10 +79,12 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
     return out
 
 
-def apply_gov_mode(mode, ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend):
+def apply_gov_mode(mode, ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
+                   opts=None, loads=None):
     """full = governor V41c | panic = hanya rem darurat | none = usulan dieksekusi apa adanya."""
     if mode == "full":
-        return governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend)
+        return governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
+                        opts, loads)
     out = passthrough(target_idx)
     if mode == "panic" and buffer_s <= cfg.PANIC_THRESHOLD:
         out.update(executed_idx=0, panic=True)

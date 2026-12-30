@@ -9,6 +9,7 @@ Keluaran per (spec, scenario):
   * override_rate, veto/clamp/panic, panic di 3 langkah pertama (artefak startup)
   * bitrate tereksekusi rata-rata 3 segmen pertama vs sisanya (biaya ramp-up)
   * tabel kerugian bitrate (exec - target) dan stall per penyebab override: panic (startup/tengah video), veto, clamp_up, clamp_down
+  * stall di langkah ber-stall dibandingkan kontrafaktual "seandainya 240p" (berapa yang bisa dihindari level bitrate)
   * veto dipecah per gerbang (margin/buffer/trend) dan stall di langkah pass-through (hold/naik/turun)
 """
 import argparse
@@ -96,6 +97,33 @@ def passthrough_stall_table(df):
     return pd.DataFrame(rows)
 
 
+def counterfactual_table(df):
+    """Stall nyata vs stall seandainya langkah yang sama memilih 240p (simulasi link yang sama dari titik waktu
+    yang sama; hanya memperhitungkan langkah itu, tidak efek buffer ke langkah berikutnya).
+    avoidable = sum max(0, stall - stall_if_240p). Kalau avoidable kecil, stall itu bukan soal level bitrate
+    (kapasitas anjlok/outage) dan tidak bisa dihindari ceiling jenis apa pun di langkah itu."""
+    d = df[df["stalling"] > 0].copy()
+    d["kind"] = np.where(d["panic"].astype(bool), "panic",
+                np.where(d["target_idx"] != d["exec_idx"], "override",
+                np.where(d["exec_idx"] == d["prev_idx"], "hold",
+                         np.where(d["exec_idx"] > d["prev_idx"], "up", "down"))))
+    d["avoidable"] = (d["stalling"] - d["stall_if_240p"]).clip(lower=0)
+    d["at_240p"] = d["exec_idx"] == 0
+    rows = []
+    for (spec, sc), g in df.groupby(["spec", "scenario"], sort=False):
+        n_ep = n_episodes(g)
+        x = d[(d["spec"] == spec) & (d["scenario"] == sc)]
+        for kind, y in x.groupby("kind"):
+            rows.append({"spec": spec, "scenario": sc, "kind": kind, "stall_steps/ep": len(y) / n_ep,
+                         "stall_s/ep": y["stalling"].sum() / n_ep,
+                         "stall_if_240p_s/ep": y["stall_if_240p"].sum() / n_ep,
+                         "avoidable_s/ep": y["avoidable"].sum() / n_ep,
+                         "avoidable_%": 100.0 * y["avoidable"].sum() / y["stalling"].sum(),
+                         "already_240p_%": 100.0 * y["at_240p"].mean(),
+                         "buf_before": y["buffer_before"].mean(), "dl_time": y["download_time"].mean()})
+    return pd.DataFrame(rows)
+
+
 def by_cause_table(df, ladder):
     """Per (spec, scenario, penyebab): frekuensi per episode, selisih bitrate nominal (exec - target) per episode
     dan per segmen, serta stall yang terjadi PADA langkah yang sama (bukan klaim kausal)."""
@@ -147,6 +175,13 @@ def main():
     pd.set_option("display.width", 220)
     print(out.round(2).to_string())
 
+    if "stall_if_240p" in df.columns:
+        cf = counterfactual_table(df)
+        if len(cf):
+            print("\n=== Stall vs kontrafaktual 240p (semua spec, per jenis keputusan di langkah ber-stall) ===")
+            print("avoidable = stall yang hilang seandainya langkah itu memilih 240p (hanya langkah itu). "
+                  "already_240p_% = porsi langkah ber-stall yang memang sudah 240p.")
+            print(cf.round(3).to_string(index=False))
     # spec yang governornya aktif = ada langkah dengan target != exec (spec nogov / heuristik tidak punya override)
     active = [sp for sp, x in df.groupby("spec") if (x["target_idx"] != x["exec_idx"]).any()]
     gov = df[df["spec"].isin(active)]

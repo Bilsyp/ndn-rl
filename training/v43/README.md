@@ -44,6 +44,16 @@ CSV ringkasan memuat `n_episodes` serta `qoe_sem`/`total_stall_s_sem` (standard 
 `analyze_steps.py` juga memecah veto per gerbang (margin/buffer/trend) dan stall di langkah tanpa override (hold/naik/turun).
 CSV ringkasan juga memuat `clamp_rate`, `panic_first3`, `target_frac_*`, `exec_frac_*`, `override_rate`.
 
+### Evaluasi lanjutan (tanpa training ulang)
+* **Selisih berpasangan:** `eval --offsets 10 --baseline v43_pure_r1_s42@nogov` (atau `python training/analyze_pairs.py
+  logs/rl_logs_v43/results/eval_v43_episodes.csv --baseline <spec>`) membandingkan spec pada episode yang sama, dengan SE dan z.
+  Ini hanya derau episode/trace, bukan derau antar seed training.
+* **Kontrafaktual 240p:** log per-step punya `stall_if_240p` (stall pada langkah yang sama seandainya level 0 dipilih; simulasi
+  link yang sama dari titik waktu yang sama). `analyze_steps.py` menampilkan stall yang "avoidable" per jenis keputusan.
+* **Ablasi governor** lewat sufiks spec, hanya mode gov, default governor tidak berubah:
+  `v43_pure_r1_s42@gov:margin=actual` (margin memakai beban nyata segmen berikutnya, bukan bitrate nominal),
+  `:buffer=actual`, `:no-margin`, `:no-buffer`, `:no-trend`, atau gabungan `:margin=actual,no-trend`.
+
 `v42_pure_s4x` bisa langsung dievaluasi di environment V43 (obs & aksi identik) tanpa training ulang.
 
 ## Belum ada
