@@ -41,8 +41,8 @@ def main():
     e.add_argument("--offsets", type=int, default=1,
                    help="titik awal per trace (default 1 = detik 0, sama seperti eval lama). "
                         "Pakai 10 untuk menekan derau: 10x episode, kolom *_sem = standard error")
-    e.add_argument("--traces", default="test",
-                   help="test (default) | val (traces_folder/split_traces/validation_traces) | train | path folder trace. "
+    e.add_argument("--traces", default="val",
+                   help="val (default, fase development) = split_traces/validation_traces | test (hanya konfirmasi akhir, eksplisit) | train | path folder. "
                         "Pilih/tuning aturan di val, konfirmasi sekali di test")
     e.add_argument("--baseline", default=None,
                    help="spec pembanding: cetak selisih berpasangan (episode sama) semua spec lain - baseline, dengan SE")

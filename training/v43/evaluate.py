@@ -192,8 +192,8 @@ def trace_offsets(trace_len, n_offsets):
     return [trace_len * k / n_offsets for k in range(n_offsets)]
 
 
-def load_trace_set(which="test"):
-    """test (default) | val/validation | train | path folder trace. Folder split eksplisit (config.py)."""
+def load_trace_set(which="val"):
+    """val (default) | test | train | path folder trace. Folder split eksplisit (config.py)."""
     if which in ("test", "val", "validation", "train"):
         check_disjoint()
         return load_split(which)
@@ -201,19 +201,20 @@ def load_trace_set(which="test"):
 
 
 def evaluate(specs, traces=None, rebuf_penalty=cfg.REBUF_PENALTY, scenarios=None, out_csv=None,
-             steps_csv=None, offsets=1, episodes_csv=None, trace_set="test"):
+             steps_csv=None, offsets=1, episodes_csv=None, trace_set="val"):
     """
     steps_csv : kalau diisi, tulis log PER-STEP (satu baris per segmen per episode) ke file ini.
     offsets   : jumlah titik awal per trace. 1 = mulai dari detik 0 (sama seperti sebelumnya, 8 episode/sel untuk
                 8 trace). N>1 = N titik awal berjarak sama -> N x lebih banyak episode, derau lebih kecil.
                 Kolom `n_episodes` dan `*_sem` (standard error antar episode) ikut dilaporkan.
-    trace_set : "test" (default) | "val" | "train" | path (folder validation_traces/test_traces eksplisit). Pilih/tuning aturan di "val", konfirmasi sekali di "test".
+    trace_set : "val" (default; fase development) | "test" (konfirmasi akhir, eksplisit) | "train" | path (folder validation_traces/test_traces eksplisit). Pilih/tuning aturan di "val", konfirmasi sekali di "test".
     episodes_csv : tulis satu baris per episode (spec, scenario, trace_idx, offset + metrik) untuk selisih berpasangan
                 (lihat paired_table / training/analyze_pairs.py).
     """
     traces = traces or load_trace_set(trace_set)
     if not traces:
         raise RuntimeError(f"Trace kosong untuk '{trace_set}'")
+    print(f"[evaluate] set trace: {trace_set} ({len(traces)} trace)")
     assets = MediaAssets()
     scenarios = scenarios or cfg.EVAL_SCENARIOS
     rows, step_frames, ep_rows = [], [], []

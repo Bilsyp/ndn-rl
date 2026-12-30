@@ -3,15 +3,69 @@ import json
 import os
 
 from stable_baselines3 import PPO
-from stable_baselines3.common.callbacks import CheckpointCallback, EvalCallback
+from stable_baselines3.common.callbacks import BaseCallback, CheckpointCallback
 from stable_baselines3.common.monitor import Monitor
 from stable_baselines3.common.utils import set_random_seed
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNormalize
 
 from . import config as cfg
 from .environment import AbrEnvV43
+from .evaluate import run_episode, summarize, trace_offsets
 from .media_assets import MediaAssets
 from .network import check_disjoint, load_traces
+
+
+VAL_SCENARIOS = [("3.5", 3.5), ("stress_1.5", 1.5), ("stress_0.8", 0.8)]
+VAL_OFFSETS = 2
+VAL_EVAL_FREQ = 50_000          # langkah training total antar evaluasi validasi
+
+
+class FixedGridEval(BaseCallback):
+    """
+    Pemilihan best model dengan grid validasi TETAP: semua validation_traces x VAL_SCENARIOS x VAL_OFFSETS,
+    playback penuh dari startup, aksi deterministik, reward = QoE linear (summarize). Setiap checkpoint diuji
+    pada episode yang persis sama, jadi selisih skor = selisih model, bukan selisih soal.
+    (EvalCallback bawaan memilih trace/skala/offset secara acak dan urutan acaknya terus berjalan.)
+    """
+
+    def __init__(self, val_traces, gov_mode, rebuf_penalty, best_dir, log_path, eval_freq=VAL_EVAL_FREQ):
+        super().__init__()
+        self.val_traces, self.rebuf_penalty = val_traces, rebuf_penalty
+        self.best_dir, self.log_path, self.eval_freq = best_dir, log_path, eval_freq
+        self.env = AbrEnvV43(val_traces, gov_mode=gov_mode, reward_mode="r1", episode_mode="full",
+                             rebuf_penalty=rebuf_penalty)
+        self.best = -float("inf")
+        self.last_eval = 0
+        os.makedirs(best_dir, exist_ok=True)
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        with open(log_path, "w") as f:
+            f.write("timesteps,qoe,stall_s,n_episodes,best\n")
+
+    def grid_score(self):
+        qoe, stall, n = [], [], 0
+        for ti, (_, raw) in enumerate(self.val_traces):
+            for _, mean in VAL_SCENARIOS:
+                for t0 in trace_offsets(len(raw), VAL_OFFSETS):
+                    df = run_episode(self.env, lambda obs, env: int(self.model.predict(obs, deterministic=True)[0]),
+                                     ti, mean, "scaled", start_t=t0)
+                    m = summarize(df, self.rebuf_penalty)
+                    qoe.append(m["qoe"]); stall.append(m["total_stall_s"]); n += 1
+        return sum(qoe) / n, sum(stall) / n, n
+
+    def _on_step(self):
+        if self.num_timesteps - self.last_eval < self.eval_freq:
+            return True
+        self.last_eval = self.num_timesteps
+        qoe, stall, n = self.grid_score()
+        improved = qoe > self.best
+        if improved:
+            self.best = qoe
+            self.model.save(os.path.join(self.best_dir, "best_model"))
+        with open(self.log_path, "a") as f:
+            f.write(f"{self.num_timesteps},{qoe:.5f},{stall:.4f},{n},{int(improved)}\n")
+        if self.verbose:
+            print(f"[val-grid] t={self.num_timesteps:,} qoe={qoe:.4f} stall={stall:.2f}s n={n} best={self.best:.4f}")
+        return True
 
 
 def run_dir(variant, reward, seed):
@@ -72,22 +126,16 @@ def train_one(variant, reward, seed, steps=cfg.TOTAL_STEPS, rebuf_penalty=cfg.RE
     venv = SubprocVecEnv([_make_env(train_traces, i, log_dir, seed, **env_kw) for i in range(num_cpu)])
     venv = VecNormalize(venv, norm_obs=False, norm_reward=True, gamma=cfg.GAMMA)
 
-    # Validasi SELALU memakai reward r1 (= QoE linear, playback penuh) supaya "best model" dipilih dengan metrik
-    # yang sama untuk semua kandidat reward, bukan dengan reward training masing-masing.
-    eval_env = DummyVecEnv([lambda: Monitor(AbrEnvV43(
-        val_traces, gov_mode=gov_mode, reward_mode="r1", episode_mode="full", rebuf_penalty=rebuf_penalty))])
-    eval_env.seed(seed + 1000)
-    eval_env = VecNormalize(eval_env, training=False, norm_obs=False, norm_reward=False)
-
     callbacks = [
-        EvalCallback(eval_env, best_model_save_path=os.path.join(mdir, "best"),
-                     log_path=os.path.join(log_dir, "eval"), eval_freq=max(20_000 // num_cpu, 1),
-                     n_eval_episodes=len(val_traces) if len(val_traces) <= 30 else 30, deterministic=True),
+        # Validasi SELALU memakai QoE linear (= r1) pada grid tetap, supaya "best model" dipilih dengan metrik dan
+        # soal yang sama untuk semua kandidat reward/checkpoint.
+        FixedGridEval(val_traces, gov_mode, rebuf_penalty, os.path.join(mdir, "best"),
+                      os.path.join(log_dir, "val_grid.csv"), eval_freq=VAL_EVAL_FREQ),
         CheckpointCallback(save_freq=max(cfg.CHECKPOINT_EVERY // num_cpu, 1), save_path=os.path.join(mdir, "ckpt")),
     ]
     print("=" * 64)
     print(f"  ABR PPO {cfg.MODEL_VERSION} | {variant} (governor={gov_mode}) | reward {reward} | seed {seed}")
-    print(f"  Trace: {len(train_traces)} train | {len(val_traces)} val | steps {steps:,} | env paralel {num_cpu}")
+    print(f"  Trace: {len(train_traces)} train | {len(val_traces)} val | val grid {len(val_traces)}x{len(VAL_SCENARIOS)}x{VAL_OFFSETS} | steps {steps:,} | env paralel {num_cpu}")
     print("=" * 64)
 
     model = PPO("MlpPolicy", venv, learning_rate=3e-4, n_steps=2048, batch_size=256, n_epochs=10,
@@ -99,5 +147,4 @@ def train_one(variant, reward, seed, steps=cfg.TOTAL_STEPS, rebuf_penalty=cfg.RE
     with open(os.path.join(mdir, "contract.json"), "w") as f:
         json.dump(contract_dict(variant, reward, seed, assets, rebuf_penalty, veto_penalty), f, indent=2)
     venv.close()
-    eval_env.close()
     print(f"{rn} selesai -> {final}.zip")
