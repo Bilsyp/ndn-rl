@@ -36,6 +36,9 @@ def main():
     e.add_argument("--specs", nargs="+", required=True)
     e.add_argument("--rebuf-penalty", type=float, default=cfg.REBUF_PENALTY)
     e.add_argument("--out", default=os.path.join(cfg.LOG_ROOT, "results", "eval_v43.csv"))
+    e.add_argument("--dump-steps", nargs="?", const=os.path.join(cfg.LOG_ROOT, "results", "eval_v43_steps.csv"),
+                   default=None, help="tulis log per-step (spec, scenario, trace, segmen, target/exec idx, buffer, "
+                                      "stall, veto/clamp/panic, estimasi) ke CSV ini")
 
     a = ap.parse_args()
     if a.cmd == "train":
@@ -49,9 +52,11 @@ def main():
         import pandas as pd
         from v43.evaluate import evaluate
         pd.set_option("display.width", 200)
-        df = evaluate(a.specs, rebuf_penalty=a.rebuf_penalty, out_csv=a.out)
+        df = evaluate(a.specs, rebuf_penalty=a.rebuf_penalty, out_csv=a.out, steps_csv=a.dump_steps)
         print(df.round(3).to_string(index=False))
         print(f"\nCSV: {a.out}")
+        if a.dump_steps:
+            print(f"Log per-step: {a.dump_steps}")
 
 
 if __name__ == "__main__":

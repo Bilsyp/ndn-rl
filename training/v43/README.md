@@ -37,6 +37,10 @@ python training/verify_v43.py                                      # aset + envi
 python training/ModelV43.py train --variants pure --rewards r0 r1 r2 --seeds 42 --steps 1000000
 python training/ModelV43.py eval  --specs rate@nogov buffer@nogov v42_pure_s42@nogov v43_pure_r1_s42
 ```
+Tambahkan `--dump-steps` ke `eval` untuk log per-step (target vs exec idx, veto/clamp/panic, buffer, stall), lalu
+`python training/analyze_steps.py logs/rl_logs_v43/results/eval_v43_steps.csv` meringkas override, panic saat startup, dan biaya ramp-up.
+CSV ringkasan juga memuat `clamp_rate`, `panic_first3`, `target_frac_*`, `exec_frac_*`, `override_rate`.
+
 `v42_pure_s4x` bisa langsung dievaluasi di environment V43 (obs & aksi identik) tanpa training ulang.
 
 ## Belum ada

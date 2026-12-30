@@ -77,16 +77,25 @@ def summarize(df, rebuf_penalty):
         "switches": int((df["exec_idx"].diff().abs() > 0).sum()),
         "veto_rate": df["is_vetoed"].mean(), "panic_steps": int(df["panic"].sum()),
         "avg_buffer": df["buffer"].mean(), "min_buffer": df["buffer"].min(),
+        # diagnostik governor (untuk memisahkan veto, clamp naik/turun, dan panic saat startup)
+        "clamp_rate": df["clamped"].mean(), "down_clamp_rate": df["down_clamped"].mean(),
+        "panic_first3": int(df["panic"].iloc[:3].sum()),
+        "target_mean_idx": df["target_idx"].mean(),
+        **{f"target_frac_{i}": float((df["target_idx"] == i).mean()) for i in range(cfg.NUM_ACTIONS)},
+        **{f"exec_frac_{i}": float((df["exec_idx"] == i).mean()) for i in range(cfg.NUM_ACTIONS)},
+        "override_rate": float((df["target_idx"] != df["exec_idx"]).mean()),
     }
 
 
-def evaluate(specs, traces=None, rebuf_penalty=cfg.REBUF_PENALTY, scenarios=None, out_csv=None):
+def evaluate(specs, traces=None, rebuf_penalty=cfg.REBUF_PENALTY, scenarios=None, out_csv=None,
+             steps_csv=None):
+    """steps_csv: kalau diisi, tulis log PER-STEP (satu baris per segmen per episode) ke file ini."""
     traces = traces or load_traces(cfg.TEST_DIR)
     if not traces:
         raise RuntimeError(f"Trace test kosong di {cfg.TEST_DIR}")
     assets = MediaAssets()
     scenarios = scenarios or cfg.EVAL_SCENARIOS
-    rows = []
+    rows, step_frames = [], []
     for spec in specs:
         name, gov_mode = parse_spec(spec)
         policy = load_policy(name)
@@ -97,11 +106,19 @@ def evaluate(specs, traces=None, rebuf_penalty=cfg.REBUF_PENALTY, scenarios=None
                         rebuf_penalty=rebuf_penalty, assets=assets)
         for label, mean in scenarios:
             scale = "native" if mean is None else "scaled"
-            per_trace = [summarize(run_episode(env, policy, i, mean, scale), rebuf_penalty)
-                         for i in range(len(traces))]
+            per_trace = []
+            for i in range(len(traces)):
+                ep = run_episode(env, policy, i, mean, scale)
+                per_trace.append(summarize(ep, rebuf_penalty))
+                if steps_csv:
+                    step_frames.append(ep.assign(spec=spec, scenario=label, trace_idx=i, trace=traces[i][0],
+                                                 step=range(len(ep))))
             rows.append({"spec": spec, "scenario": label, **pd.DataFrame(per_trace).mean().to_dict()})
     df = pd.DataFrame(rows)
     if out_csv:
         os.makedirs(os.path.dirname(out_csv), exist_ok=True)
         df.to_csv(out_csv, index=False)
+    if steps_csv and step_frames:
+        os.makedirs(os.path.dirname(steps_csv) or ".", exist_ok=True)
+        pd.concat(step_frames, ignore_index=True).to_csv(steps_csv, index=False)
     return df
