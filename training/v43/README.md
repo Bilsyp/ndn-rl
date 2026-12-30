@@ -39,6 +39,9 @@ python training/ModelV43.py eval  --specs rate@nogov buffer@nogov v42_pure_s42@n
 ```
 Tambahkan `--dump-steps` ke `eval` untuk log per-step (target vs exec idx, veto/clamp/panic, buffer, stall), lalu
 `python training/analyze_steps.py logs/rl_logs_v43/results/eval_v43_steps.csv` meringkas override, panic saat startup, dan biaya ramp-up.
+`eval --offsets 10` menjalankan 10 titik awal berjarak sama per trace (10x episode; default 1 = detik 0 seperti eval lama), dan
+CSV ringkasan memuat `n_episodes` serta `qoe_sem`/`total_stall_s_sem` (standard error antar episode) supaya terlihat derau.
+`analyze_steps.py` juga memecah veto per gerbang (margin/buffer/trend) dan stall di langkah tanpa override (hold/naik/turun).
 CSV ringkasan juga memuat `clamp_rate`, `panic_first3`, `target_frac_*`, `exec_frac_*`, `override_rate`.
 
 `v42_pure_s4x` bisa langsung dievaluasi di environment V43 (obs & aksi identik) tanpa training ulang.

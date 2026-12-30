@@ -36,6 +36,9 @@ def main():
     e.add_argument("--specs", nargs="+", required=True)
     e.add_argument("--rebuf-penalty", type=float, default=cfg.REBUF_PENALTY)
     e.add_argument("--out", default=os.path.join(cfg.LOG_ROOT, "results", "eval_v43.csv"))
+    e.add_argument("--offsets", type=int, default=1,
+                   help="titik awal per trace (default 1 = detik 0, sama seperti eval lama). "
+                        "Pakai 10 untuk menekan derau: 10x episode, kolom *_sem = standard error")
     e.add_argument("--dump-steps", nargs="?", const=os.path.join(cfg.LOG_ROOT, "results", "eval_v43_steps.csv"),
                    default=None, help="tulis log per-step (spec, scenario, trace, segmen, target/exec idx, buffer, "
                                       "stall, veto/clamp/panic, estimasi) ke CSV ini")
@@ -52,7 +55,7 @@ def main():
         import pandas as pd
         from v43.evaluate import evaluate
         pd.set_option("display.width", 200)
-        df = evaluate(a.specs, rebuf_penalty=a.rebuf_penalty, out_csv=a.out, steps_csv=a.dump_steps)
+        df = evaluate(a.specs, rebuf_penalty=a.rebuf_penalty, out_csv=a.out, steps_csv=a.dump_steps, offsets=a.offsets)
         print(df.round(3).to_string(index=False))
         print(f"\nCSV: {a.out}")
         if a.dump_steps:

@@ -90,8 +90,12 @@ class AbrEnvV43(gym.Env):
         if scale_mode == "scaled" and target_mean is None:
             target_mean = float(rng.uniform(*cfg.TRACE_MEAN_RANGE))
         mbps = prepare_trace(raw, scale_mode, target_mean)
-        start_t = 0.0 if ("trace_idx" in options or self.episode_mode == "full") \
-            else float(rng.uniform(0, len(mbps)))
+        if "start_t" in options:                       # offset awal eksplisit (evaluasi multi-offset)
+            start_t = float(options["start_t"])
+        elif "trace_idx" in options or self.episode_mode == "full":
+            start_t = 0.0
+        else:
+            start_t = float(rng.uniform(0, len(mbps)))
 
         self.link = NetworkLink(mbps, start_t)
         self.bw = BandwidthEstimator()

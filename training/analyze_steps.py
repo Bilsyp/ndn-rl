@@ -9,6 +9,7 @@ Keluaran per (spec, scenario):
   * override_rate, veto/clamp/panic, panic di 3 langkah pertama (artefak startup)
   * bitrate tereksekusi rata-rata 3 segmen pertama vs sisanya (biaya ramp-up)
   * tabel kerugian bitrate (exec - target) dan stall per penyebab override: panic (startup/tengah video), veto, clamp_up, clamp_down
+  * veto dipecah per gerbang (margin/buffer/trend) dan stall di langkah pass-through (hold/naik/turun)
 """
 import argparse
 import os
@@ -19,6 +20,11 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from v43.media_assets import MediaAssets  # noqa: E402
+
+def n_episodes(g):
+    cols = ["trace_idx", "offset"] if "offset" in g.columns else ["trace_idx"]
+    return len(g[cols].drop_duplicates())
+
 
 CAUSES = ["panic_startup", "panic_midstream", "veto", "clamp_up", "clamp_down"]
 
@@ -42,6 +48,54 @@ def classify(df):
     return cause
 
 
+def veto_by_gate_table(df, ladder):
+    """Veto (bukan panic) dipecah menurut gerbang yang dilanggar. `sole_*` = hanya gerbang itu yang melanggar
+    (kandidat utama kalau gerbang itu dilonggarkan); `any_*` = gerbang itu ikut melanggar."""
+    v = df[df["is_vetoed"].astype(bool) & ~df["panic"].astype(bool)].copy()
+    v["dq"] = ladder[v["exec_idx"].to_numpy()] - ladder[v["target_idx"].to_numpy()]
+    flags = {"margin": v["veto_margin"].astype(bool), "buffer": v["veto_buffer"].astype(bool),
+             "trend": v["veto_trend"].astype(bool)}
+    v["combo"] = ["+".join(k for k in flags if flags[k].iloc[i]) or "none" for i in range(len(v))]
+    rows = []
+    for (spec, sc), g in df.groupby(["spec", "scenario"], sort=False):
+        n_ep, n_steps = n_episodes(g), len(g)
+        x = v[(v["spec"] == spec) & (v["scenario"] == sc)]
+        r = {"spec": spec, "scenario": sc, "veto_steps/ep": len(x) / n_ep}
+        for combo in ["margin", "buffer", "trend", "margin+buffer", "margin+trend", "buffer+trend",
+                      "margin+buffer+trend"]:
+            r[combo] = (x["combo"] == combo).sum() / n_ep
+        for gate in flags:
+            r[f"any_{gate}%"] = 100.0 * x["combo"].str.contains(gate).mean() if len(x) else 0.0
+        r["dq_per_segment"] = x["dq"].sum() / n_steps
+        rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def passthrough_stall_table(df):
+    """Stall pada langkah yang TIDAK di-override (target == exec, bukan panic), menurut jenis keputusan
+    terhadap level sebelumnya: hold (sama), naik, turun. Plus konteks di langkah ber-stall."""
+    d = df.copy()
+    d["pass"] = (d["target_idx"] == d["exec_idx"]) & ~d["panic"].astype(bool)
+    d["kind"] = np.where(d["exec_idx"] == d["prev_idx"], "hold",
+                         np.where(d["exec_idx"] > d["prev_idx"], "up", "down"))
+    rows = []
+    for (spec, sc), g in d.groupby(["spec", "scenario"], sort=False):
+        n_ep = n_episodes(g)
+        total = g["stalling"].sum() / n_ep
+        over = g[~g["pass"]]["stalling"].sum() / n_ep
+        r = {"spec": spec, "scenario": sc, "stall_total/ep": total, "stall_override/ep": over,
+             "stall_passthrough/ep": total - over}
+        for k in ("hold", "up", "down"):
+            x = g[g["pass"] & (g["kind"] == k)]
+            r[f"{k}_steps/ep"] = len(x) / n_ep
+            r[f"{k}_stall/ep"] = x["stalling"].sum() / n_ep
+        st = g[g["pass"] & (g["stalling"] > 0)]
+        r["buf_before@stall"] = st["buffer_before"].mean() if len(st) else np.nan
+        r["dl_time@stall"] = st["download_time"].mean() if len(st) else np.nan
+        rows.append(r)
+    return pd.DataFrame(rows)
+
+
 def by_cause_table(df, ladder):
     """Per (spec, scenario, penyebab): frekuensi per episode, selisih bitrate nominal (exec - target) per episode
     dan per segmen, serta stall yang terjadi PADA langkah yang sama (bukan klaim kausal)."""
@@ -50,7 +104,7 @@ def by_cause_table(df, ladder):
     df["dq"] = ladder[df["exec_idx"].to_numpy()] - ladder[df["target_idx"].to_numpy()]
     rows = []
     for (spec, sc), g in df.groupby(["spec", "scenario"], sort=False):
-        n_ep, n_steps = g["trace_idx"].nunique(), len(g)
+        n_ep, n_steps = n_episodes(g), len(g)
         for c in CAUSES:
             x = g[g["cause"] == c]
             rows.append({"spec": spec, "scenario": sc, "cause": c,
@@ -84,11 +138,11 @@ def main():
         "clamp_up": g["clamped"].mean(),
         "clamp_down": g["down_clamped"].mean(),
         "panic": g["panic"].mean(),
-        "panic_first3/ep": g.apply(lambda x: x[x["step"] < 3]["panic"].sum() / x["trace_idx"].nunique(),
+        "panic_first3/ep": g.apply(lambda x: x[x["step"] < 3]["panic"].sum() / n_episodes(x),
                                    include_groups=False),
         "br_first3": g.apply(lambda x: x[x["step"] < 3]["bitrate"].mean(), include_groups=False),
         "br_rest": g.apply(lambda x: x[x["step"] >= 3]["bitrate"].mean(), include_groups=False),
-        "stall_s/ep": g.apply(lambda x: x["stalling"].sum() / x["trace_idx"].nunique(), include_groups=False),
+        "stall_s/ep": g.apply(lambda x: x["stalling"].sum() / n_episodes(x), include_groups=False),
     })
     pd.set_option("display.width", 220)
     print(out.round(2).to_string())
@@ -105,6 +159,16 @@ def main():
               "positif (clamp_down) = governor menahan penurunan.\n"
               "stall_s/ep_same_step = stall pada langkah yang sama, BUKAN efek kausal governor.")
         print(t.round(3).to_string(index=False))
+
+        print("\n=== Veto per gerbang (spec dengan governor aktif) ===")
+        print("kolom margin/buffer/trend = langkah/episode yang HANYA melanggar gerbang itu; kolom a+b = gabungan; any_*% = porsi veto "
+              "yang melibatkan gerbang itu; dq_per_segment = bitrate yang hilang karena veto (Mbps)")
+        print(veto_by_gate_table(gov, ladder).round(3).to_string(index=False))
+
+        print("\n=== Stall pada langkah TANPA override (pass-through), menurut jenis keputusan ===")
+        print("hold = aksi sama dengan sebelumnya; up/down = naik/turun yang diizinkan governor. "
+              "Stall yang tidak tertangkap governor ada di sini.")
+        print(passthrough_stall_table(gov).round(3).to_string(index=False))
 
 
 if __name__ == "__main__":

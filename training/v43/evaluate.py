@@ -18,7 +18,7 @@ from . import config as cfg
 from .environment import AbrEnvV43
 from .heuristics import HEURISTIC_POLICIES
 from .media_assets import MediaAssets
-from .network import load_traces
+from .network import load_traces, prepare_trace
 from .reward import qoe_linear
 
 MODE_TOKENS = {"gov": "full", "nogov": "none", "panic": "panic"}
@@ -56,9 +56,11 @@ def load_policy(name):
     return lambda obs, env: int(model.predict(obs, deterministic=True)[0])
 
 
-def run_episode(env, policy, trace_idx, target_mean, scale_mode):
-    obs, _ = env.reset(seed=cfg.EVAL_RESET_SEED, options={
-        "trace_idx": trace_idx, "startup": True, "target_mean": target_mean, "scale_mode": scale_mode})
+def run_episode(env, policy, trace_idx, target_mean, scale_mode, start_t=None):
+    options = {"trace_idx": trace_idx, "startup": True, "target_mean": target_mean, "scale_mode": scale_mode}
+    if start_t is not None:
+        options["start_t"] = start_t
+    obs, _ = env.reset(seed=cfg.EVAL_RESET_SEED, options=options)
     rows = []
     while True:
         obs, _, term, trunc, info = env.step(policy(obs, env))
@@ -87,9 +89,19 @@ def summarize(df, rebuf_penalty):
     }
 
 
+def trace_offsets(trace_len, n_offsets):
+    """n_offsets titik awal berjarak sama sepanjang trace (detik). n=1 -> [0.0] (perilaku lama)."""
+    return [trace_len * k / n_offsets for k in range(n_offsets)]
+
+
 def evaluate(specs, traces=None, rebuf_penalty=cfg.REBUF_PENALTY, scenarios=None, out_csv=None,
-             steps_csv=None):
-    """steps_csv: kalau diisi, tulis log PER-STEP (satu baris per segmen per episode) ke file ini."""
+             steps_csv=None, offsets=1):
+    """
+    steps_csv : kalau diisi, tulis log PER-STEP (satu baris per segmen per episode) ke file ini.
+    offsets   : jumlah titik awal per trace. 1 = mulai dari detik 0 (sama seperti sebelumnya, 8 episode/sel untuk
+                8 trace). N>1 = N titik awal berjarak sama -> N x lebih banyak episode, derau lebih kecil.
+                Kolom `n_episodes` dan `*_sem` (standard error antar episode) ikut dilaporkan.
+    """
     traces = traces or load_traces(cfg.TEST_DIR)
     if not traces:
         raise RuntimeError(f"Trace test kosong di {cfg.TEST_DIR}")
@@ -106,14 +118,20 @@ def evaluate(specs, traces=None, rebuf_penalty=cfg.REBUF_PENALTY, scenarios=None
                         rebuf_penalty=rebuf_penalty, assets=assets)
         for label, mean in scenarios:
             scale = "native" if mean is None else "scaled"
-            per_trace = []
+            per_ep = []
             for i in range(len(traces)):
-                ep = run_episode(env, policy, i, mean, scale)
-                per_trace.append(summarize(ep, rebuf_penalty))
-                if steps_csv:
-                    step_frames.append(ep.assign(spec=spec, scenario=label, trace_idx=i, trace=traces[i][0],
-                                                 step=range(len(ep))))
-            rows.append({"spec": spec, "scenario": label, **pd.DataFrame(per_trace).mean().to_dict()})
+                trace_len = len(prepare_trace(traces[i][1], scale, mean))
+                for k, t0 in enumerate(trace_offsets(trace_len, offsets)):
+                    ep = run_episode(env, policy, i, mean, scale, start_t=t0 if offsets > 1 else None)
+                    per_ep.append(summarize(ep, rebuf_penalty))
+                    if steps_csv:
+                        step_frames.append(ep.assign(spec=spec, scenario=label, trace_idx=i, offset=k,
+                                                     trace=traces[i][0], step=range(len(ep))))
+            pe = pd.DataFrame(per_ep)
+            sem = pe.std(ddof=1) / np.sqrt(len(pe)) if len(pe) > 1 else pe.iloc[0] * 0.0
+            rows.append({"spec": spec, "scenario": label, "n_episodes": len(pe), **pe.mean().to_dict(),
+                         "qoe_sem": sem["qoe"], "total_stall_s_sem": sem["total_stall_s"],
+                         "avg_bitrate_sem": sem["avg_bitrate"]})
     df = pd.DataFrame(rows)
     if out_csv:
         os.makedirs(os.path.dirname(out_csv), exist_ok=True)
