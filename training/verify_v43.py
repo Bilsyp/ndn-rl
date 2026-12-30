@@ -115,6 +115,14 @@ def main():
     loads = np.array([0.3, 0.6, 1.2, 1.9])     # beban nyata < nominal
     g2 = governor(ladder, 5.0, buf, 3, 2, est, 0.0, 0.0, {"margin_load": "actual"}, loads)
     check("margin=actual: beban 1.9 <= est*ratio -> margin lolos", not g2["violated"]["margin"])
+    # hold-check: tahan 720p dengan buffer 10 dtk & est 2.0 Mbps -> tidak aman, turun ke level 1 (480p tidak lolos)
+    gh0 = governor(ladder, 5.0, 10.0, 3, 3, 2.0, 0.0, 0.0)
+    gh1 = governor(ladder, 5.0, 10.0, 3, 3, 2.0, 0.0, 0.0, {"hold_check": True})
+    check("default: tahan level tidak dicek", gh0["executed_idx"] == 3 and not gh0["hold_checked"])
+    check("hold-check: turun multi-step ke level yang lolos", gh1["executed_idx"] == 1 and gh1["hold_checked"],
+          f"(exec {gh1['executed_idx']})")
+    gh2 = governor(ladder, 5.0, 29.0, 3, 3, 4.0, 0.0, 0.0, {"hold_check": True})
+    check("hold-check: buffer & estimasi cukup -> tetap tahan", gh2["executed_idx"] == 3 and not gh2["hold_checked"])
     cfe = AbrEnvV43(const_trace(2.0), gov_mode="none", reward_mode="r1", episode_mode="train",
                     log_counterfactual=True)
     cfe.reset(options={"trace_idx": 0, "scale_mode": "native", "startup": False, "start_segment": 10})

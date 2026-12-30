@@ -10,6 +10,7 @@ Keluaran per (spec, scenario):
   * bitrate tereksekusi rata-rata 3 segmen pertama vs sisanya (biaya ramp-up)
   * tabel kerugian bitrate (exec - target) dan stall per penyebab override: panic (startup/tengah video), veto, clamp_up, clamp_down
   * stall di langkah ber-stall dibandingkan kontrafaktual "seandainya 240p" (berapa yang bisa dihindari level bitrate)
+  * hold: stall yang bisa dihindari vs peringatan estimasi (warned/drop_big/drop_mild) dan recall/false alarm aturan hold-check
   * veto dipecah per gerbang (margin/buffer/trend) dan stall di langkah pass-through (hold/naik/turun)
 """
 import argparse
@@ -124,6 +125,80 @@ def counterfactual_table(df):
     return pd.DataFrame(rows)
 
 
+def _decision_estimates(df):
+    """Estimasi bandwidth yang dipakai governor SAAT KEPUTUSAN. Pakai kolom estimate_before kalau ada
+    (log baru); kalau tidak, estimasi pasca-unduhan langkah sebelumnya di episode yang sama (log lama)."""
+    if "estimate_before" in df.columns:
+        return df["estimate_before"]
+    keys = ["spec", "scenario", "trace_idx"] + (["offset"] if "offset" in df.columns else [])
+    return df.groupby(keys, sort=False)["estimate_mbps"].shift(1).fillna(cfg_default_est())
+
+
+def cfg_default_est():
+    from v43 import config as cfg
+    return cfg.EWMA_DEFAULT_BPS / 1e6
+
+
+def hold_diagnostics(df, assets):
+    """
+    Dua tabel untuk langkah HOLD (aksi sama dengan level sebelumnya, tanpa override, bukan panic):
+
+    1) Apakah stall yang bisa dihindari (stall > stall_if_240p) sudah terlihat dari estimasi sebelum unduh?
+       warned     : unduhan segmen itu dengan estimasi saat keputusan SUDAH diprediksi melebihi buffer
+                    (megabits / estimasi + RTT > buffer_before) -> pengecekan berbasis estimasi bisa menangkapnya
+       drop_big   : tidak diperingatkan estimasi, throughput nyata < 50% estimasi (kapasitas anjlok saat unduh)
+       drop_mild  : tidak diperingatkan, throughput nyata >= 50% estimasi (estimasi sedikit terlalu optimis)
+    2) Aturan hold-check OFFLINE (syarat buffer yang sama dengan gerbang buffer untuk naik): berapa langkah hold
+       yang akan ditandai, berapa detik stall yang bisa dihindari ikut tertangkap (recall), dan berapa tanda palsu.
+    """
+    from v43 import config as cfg
+    d = df.copy()
+    d["est_before"] = _decision_estimates(d).clip(lower=cfg.GOV_EST_FLOOR)
+    d["megabits"] = [assets.segment_megabits(a, int(sg)) for a, sg in zip(d["exec_idx"], d["segment"])]
+    d["load_nom"] = assets.nominal_mbps[d["exec_idx"].to_numpy()]
+    d["load_act"] = d["megabits"] / d["seg_duration"]
+    hold = (d["target_idx"] == d["exec_idx"]) & (d["exec_idx"] == d["prev_idx"]) & ~d["panic"].astype(bool)
+    d = d[hold].copy()
+    d["avoidable"] = (d["stalling"] - d.get("stall_if_240p", 0.0)).clip(lower=0)
+    d["pred_dt"] = d["megabits"] / d["est_before"] + cfg.REQUEST_RTT_S
+    d["warned"] = d["pred_dt"] > d["buffer_before"]
+    d["tp_ratio"] = d["segment_tp"] / d["est_before"]
+    vol = d["volatility"].clip(upper=cfg.GOV_VOL_CAP)
+    est_p = (d["est_before"] * (1.0 - vol)).clip(lower=cfg.GOV_EST_FLOOR)
+    for tag in ("nom", "act"):
+        req = cfg.PANIC_THRESHOLD + d[f"load_{tag}"] * d["seg_duration"] / est_p * cfg.GOV_SAFETY_FACTOR
+        d[f"flag_{tag}"] = (d["buffer_before"] <= req) & (d["exec_idx"] > 0)
+
+    rows1, rows2 = [], []
+    full = df.copy()
+    for (spec, sc), g in d.groupby(["spec", "scenario"], sort=False):
+        n_ep = n_episodes(full[(full["spec"] == spec) & (full["scenario"] == sc)])
+        av = g[g["avoidable"] > 0]
+        classes = {"warned": av["warned"],
+                   "drop_big": ~av["warned"] & (av["tp_ratio"] < 0.5),
+                   "drop_mild": ~av["warned"] & (av["tp_ratio"] >= 0.5)}
+        tot_av = av["avoidable"].sum()
+        for name, m in classes.items():
+            x = av[m]
+            rows1.append({"spec": spec, "scenario": sc, "class": name, "steps/ep": len(x) / n_ep,
+                          "avoidable_s/ep": x["avoidable"].sum() / n_ep,
+                          "share_%": 100.0 * x["avoidable"].sum() / tot_av if tot_av > 0 else np.nan,
+                          "est_before": x["est_before"].median(), "tp_actual": x["segment_tp"].median(),
+                          "tp/est": x["tp_ratio"].median(), "vol": x["volatility"].median(),
+                          "buf_before": x["buffer_before"].median(), "pred_dt": x["pred_dt"].median(),
+                          "dl_time": x["download_time"].median()})
+        for tag in ("nom", "act"):
+            fl = g[g[f"flag_{tag}"]]
+            rows2.append({"spec": spec, "scenario": sc, "load": tag,
+                          "hold_steps/ep": len(g) / n_ep, "flagged/ep": len(fl) / n_ep,
+                          "flagged_%": 100.0 * len(fl) / max(len(g), 1),
+                          "avoidable_hold_s/ep": tot_av / n_ep,
+                          "caught_s/ep": fl["avoidable"].sum() / n_ep,
+                          "recall_%": 100.0 * fl["avoidable"].sum() / tot_av if tot_av > 0 else np.nan,
+                          "false_alarm_%": 100.0 * (fl["stalling"] == 0).mean() if len(fl) else np.nan})
+    return pd.DataFrame(rows1), pd.DataFrame(rows2)
+
+
 def by_cause_table(df, ladder):
     """Per (spec, scenario, penyebab): frekuensi per episode, selisih bitrate nominal (exec - target) per episode
     dan per segmen, serta stall yang terjadi PADA langkah yang sama (bukan klaim kausal)."""
@@ -182,6 +257,17 @@ def main():
             print("avoidable = stall yang hilang seandainya langkah itu memilih 240p (hanya langkah itu). "
                   "already_240p_% = porsi langkah ber-stall yang memang sudah 240p.")
             print(cf.round(3).to_string(index=False))
+    if "stall_if_240p" in df.columns:
+        t1, t2 = hold_diagnostics(df, MediaAssets())
+        print("\n=== Hold: apakah stall yang bisa dihindari sudah terlihat dari estimasi sebelum unduh? ===")
+        print("warned = prediksi waktu unduh dari estimasi saat keputusan sudah > buffer_before; drop_big = tidak "
+              "diperingatkan & throughput nyata < 50% estimasi (kapasitas anjlok); drop_mild = tidak diperingatkan, "
+              "throughput nyata >= 50% estimasi. Kolom median: est_before/tp_actual (Mbps), tp/est, vol, buf_before (dtk).")
+        print(t1.round(2).to_string(index=False))
+        print("\n=== Aturan hold-check OFFLINE (buffer_before <= buffer_requirement(level), sama seperti gerbang buffer naik) ===")
+        print("load nom = bitrate nominal, act = beban segmen nyata. recall_% = porsi stall yang bisa dihindari yang "
+              "ikut tertangkap; false_alarm_% = langkah ditandai yang sebenarnya tidak stall.")
+        print(t2.round(2).to_string(index=False))
     # spec yang governornya aktif = ada langkah dengan target != exec (spec nogov / heuristik tidak punya override)
     active = [sp for sp, x in df.groupby("spec") if (x["target_idx"] != x["exec_idx"]).any()]
     gov = df[df["spec"].isin(active)]

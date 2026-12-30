@@ -24,10 +24,11 @@ def margin_ratio(buffer_s):
 
 def passthrough(target_idx):
     return {"executed_idx": target_idx, "is_vetoed": False, "clamped": False, "down_clamped": False,
-            "violated": {g: False for g in cfg.GATES}, "panic": False, "buffer_req": -1.0}
+            "violated": {g: False for g in cfg.GATES}, "panic": False, "buffer_req": -1.0,
+            "hold_checked": False}
 
 
-GOV_OPTION_KEYS = {"disable", "margin_load", "buffer_load"}
+GOV_OPTION_KEYS = {"disable", "margin_load", "buffer_load", "hold_check"}
 
 
 def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
@@ -37,6 +38,9 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
       disable     : subset {"margin","buffer","trend"} -> gerbang itu selalu lolos
       margin_load : "nominal" (default, ladder MPD) | "actual" (beban segmen berikutnya = byte video+audio / durasi)
       buffer_load : idem, untuk estimasi waktu unduh di gerbang buffer
+      hold_check  : True -> aksi "tahan level" (target == current) juga dicek dengan syarat buffer yang SAMA seperti
+                    gerbang buffer untuk naik (buffer > buffer_requirement(level)); kalau gagal, turun ke level tertinggi
+                    yang lolos (boleh >1 step, tanpa batas turun). EKSPERIMEN, default mati.
     loads: beban aktual (Mbps) tiap level untuk segmen berikutnya; wajib kalau ada *_load == "actual".
     """
     opts = opts or {}
@@ -56,6 +60,18 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
         return out
 
     if target_idx == current_idx:
+        if opts.get("hold_check") and current_idx > 0:
+            use_actual = opts.get("buffer_load", "nominal") == "actual"
+
+            def req(level):
+                return buffer_requirement(ladder, level, est_mbps, volatility, seg_duration,
+                                          loads[level] if use_actual else None)
+            out["buffer_req"] = req(current_idx)
+            if buffer_s <= out["buffer_req"]:
+                level = current_idx - 1
+                while level > 0 and buffer_s <= req(level):
+                    level -= 1
+                out.update(executed_idx=level, hold_checked=True)
         return out
 
     proposed = min(target_idx, current_idx + cfg.GOV_MAX_UP_STEP)

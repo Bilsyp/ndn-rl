@@ -53,6 +53,9 @@ CSV ringkasan juga memuat `clamp_rate`, `panic_first3`, `target_frac_*`, `exec_f
 * **Ablasi governor** lewat sufiks spec, hanya mode gov, default governor tidak berubah:
   `v43_pure_r1_s42@gov:margin=actual` (margin memakai beban nyata segmen berikutnya, bukan bitrate nominal),
   `:buffer=actual`, `:no-margin`, `:no-buffer`, `:no-trend`, atau gabungan `:margin=actual,no-trend`.
+  `:hold-check` (eksperimen) juga mengecek aksi "tahan level" dengan syarat buffer yang sama seperti gerbang buffer untuk naik,
+  dan turun multi-step ke level tertinggi yang lolos. `analyze_steps.py` mengukur dulu secara offline (recall/false alarm)
+  apakah stall di langkah hold sudah terlihat dari estimasi sebelum unduh (`warned`) atau karena kapasitas anjlok (`drop_big`).
 
 `v42_pure_s4x` bisa langsung dievaluasi di environment V43 (obs & aksi identik) tanpa training ulang.
 

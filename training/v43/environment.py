@@ -140,7 +140,7 @@ class AbrEnvV43(gym.Env):
         trend = compute_trend(self.tp_history)
 
         loads = None
-        if self.gov_opts:
+        if self.gov_opts and (self.gov_opts.get("margin_load") == "actual" or self.gov_opts.get("buffer_load") == "actual"):
             loads = np.array([self.assets.segment_megabits(a, seg) / seg_dur for a in range(cfg.NUM_ACTIONS)])
         g = apply_gov_mode(self.gov_mode, self.ladder, seg_dur, buffer, target_idx, prev_idx,
                            est_mbps, vol, trend, self.gov_opts, loads)
@@ -179,6 +179,8 @@ class AbrEnvV43(gym.Env):
 
         info = {
             "segment": seg, "seg_duration": seg_dur,
+            "estimate_before": est_mbps, "megabits": self.assets.segment_megabits(exec_idx, seg),
+            "hold_checked": g["hold_checked"],
             "buffer": new_buffer, "buffer_before": buffer,
             "bitrate": float(self.ladder[exec_idx]),        # nominal MPD (Mbps) -> dasar QoE
             "effective_mbps": self.assets.segment_megabits(exec_idx, seg) / seg_dur,

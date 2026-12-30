@@ -9,6 +9,8 @@ Spec: <nama>@<mode>[:<opsi>,<opsi>...]
          margin=actual                      gerbang margin memakai beban segmen berikutnya (byte video+audio / durasi),
                                             bukan bitrate nominal MPD
          buffer=actual                      idem untuk estimasi waktu unduh di gerbang buffer
+         hold-check                         EKSPERIMEN: aksi "tahan level" juga dicek syarat buffer yang sama seperti
+                                            untuk naik; gagal -> turun ke level tertinggi yang lolos (multi-step)
 Contoh: rate@nogov  v42_pure_s42@nogov  v43_pure_r1_s42  v43_pure_r1_s42@gov  v43_gov_r1_s42@nogov
         v43_pure_r1_s42@gov:margin=actual  v43_pure_r1_s42@gov:no-margin  v43_pure_r1_s42@gov:margin=actual,no-trend
 
@@ -48,6 +50,8 @@ def parse_gov_opts(text):
         tok = tok.strip()
         if tok in ("no-margin", "no-buffer", "no-trend"):
             disable.append(tok[3:])
+        elif tok == "hold-check":
+            opts["hold_check"] = True
         elif tok in ("margin=actual", "buffer=actual"):
             opts[tok.split("=")[0] + "_load"] = "actual"
         else:
@@ -122,6 +126,7 @@ def summarize(df, rebuf_penalty):
         **{f"target_frac_{i}": float((df["target_idx"] == i).mean()) for i in range(cfg.NUM_ACTIONS)},
         **{f"exec_frac_{i}": float((df["exec_idx"] == i).mean()) for i in range(cfg.NUM_ACTIONS)},
         "override_rate": float((df["target_idx"] != df["exec_idx"]).mean()),
+        "hold_check_rate": float(df["hold_checked"].mean()) if "hold_checked" in df else 0.0,
     }
 
 
