@@ -123,6 +123,39 @@ def main():
           f"(exec {gh1['executed_idx']})")
     gh2 = governor(ladder, 5.0, 29.0, 3, 3, 4.0, 0.0, 0.0, {"hold_check": True})
     check("hold-check: buffer & estimasi cukup -> tetap tahan", gh2["executed_idx"] == 3 and not gh2["hold_checked"])
+    # cooldown: turun paksa -> N keputusan berikutnya naik diblok, lalu boleh
+    st = {"cooldown_left": 0, "held_down": False}
+    o = {"hold_check": True, "cooldown": 2}
+    f0 = governor(ladder, 5.0, 10.0, 3, 3, 2.0, 0.0, 0.0, o, None, st)
+    check("cooldown: turun paksa mengaktifkan cooldown", f0["hold_checked"] and st["cooldown_left"] == 2)
+    f1 = governor(ladder, 5.0, 29.0, 3, 1, 5.0, 0.0, 0.0, o, None, st)
+    f2 = governor(ladder, 5.0, 29.0, 3, 1, 5.0, 0.0, 0.0, o, None, st)
+    f3 = governor(ladder, 5.0, 29.0, 3, 1, 5.0, 0.0, 0.0, o, None, st)
+    check("cooldown: naik diblok 2 keputusan", f1["cooldown_blocked"] and f2["cooldown_blocked"]
+          and f1["executed_idx"] == 1 and f2["executed_idx"] == 1)
+    check("cooldown: setelah N keputusan naik boleh lagi", not f3["cooldown_blocked"] and f3["executed_idx"] == 2)
+    st = {"cooldown_left": 0, "held_down": False}
+    governor(ladder, 5.0, 10.0, 3, 3, 2.0, 0.0, 0.0, o, None, st)
+    g_dn = governor(ladder, 5.0, 29.0, 0, 1, 5.0, 0.0, 0.0, o, None, st)
+    check("cooldown: turun tetap boleh", g_dn["executed_idx"] == 0 and not g_dn["cooldown_blocked"])
+    # hysteresis: naik diblok sampai buffer > req(u) + G*durasi; kondisi hilang setelah satu kenaikan lolos
+    oh = {"hold_check": True, "hyst": 2.0}
+    st = {"cooldown_left": 0, "held_down": False}
+    governor(ladder, 5.0, 10.0, 3, 3, 2.0, 0.0, 0.0, oh, None, st)
+    req2 = 5.1 + ladder[2] * 5.0 / 5.0 * 2.0
+    h1 = governor(ladder, 5.0, req2 + 5.0, 3, 1, 5.0, 0.0, 0.0, oh, None, st)      # di dalam celah 10 dtk
+    h2 = governor(ladder, 5.0, req2 + 10.5, 3, 1, 5.0, 0.0, 0.0, oh, None, st)     # di atas celah
+    h3 = governor(ladder, 5.0, req2 + 5.0, 3, 2, 5.0, 0.0, 0.0, oh, None, st)      # sudah lepas dari held_down
+    check("hyst: naik diblok di dalam celah", h1["hyst_blocked"] and h1["executed_idx"] == 1)
+    check("hyst: naik boleh di atas celah", h2["executed_idx"] == 2 and not h2["hyst_blocked"])
+    check("hyst: kondisi hilang setelah satu kenaikan", not h3["hyst_blocked"])
+    try:
+        parse_spec("v43_pure_r1_s42@gov:cooldown=3")
+        check("cooldown tanpa hold-check ditolak", False)
+    except ValueError:
+        check("cooldown tanpa hold-check ditolak", True)
+    check("parse_spec cooldown/hyst", parse_spec("v43_pure_r1_s42@gov:hold-check,margin=actual,cooldown=3")[2]
+          == {"hold_check": True, "margin_load": "actual", "cooldown": 3})
     cfe = AbrEnvV43(const_trace(2.0), gov_mode="none", reward_mode="r1", episode_mode="train",
                     log_counterfactual=True)
     cfe.reset(options={"trace_idx": 0, "scale_mode": "native", "startup": False, "start_segment": 10})

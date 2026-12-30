@@ -11,6 +11,10 @@ Spec: <nama>@<mode>[:<opsi>,<opsi>...]
          buffer=actual                      idem untuk estimasi waktu unduh di gerbang buffer
          hold-check                         EKSPERIMEN: aksi "tahan level" juga dicek syarat buffer yang sama seperti
                                             untuk naik; gagal -> turun ke level tertinggi yang lolos (multi-step)
+         cooldown=N                         EKSPERIMEN (butuh hold-check): N keputusan setelah turun paksa, NAIK diblok
+                                            (turun/tahan tetap boleh; unduhan tidak ditunda)
+         hyst=G                             EKSPERIMEN (butuh hold-check): setelah turun paksa, naik ke level u hanya bila
+                                            buffer > buffer_requirement(u) + G x durasi segmen (G dalam segmen, mis. 1)
 Contoh: rate@nogov  v42_pure_s42@nogov  v43_pure_r1_s42  v43_pure_r1_s42@gov  v43_gov_r1_s42@nogov
         v43_pure_r1_s42@gov:margin=actual  v43_pure_r1_s42@gov:no-margin  v43_pure_r1_s42@gov:margin=actual,no-trend
 
@@ -52,12 +56,22 @@ def parse_gov_opts(text):
             disable.append(tok[3:])
         elif tok == "hold-check":
             opts["hold_check"] = True
+        elif tok.startswith("cooldown="):
+            opts["cooldown"] = int(tok.split("=")[1])
+            if opts["cooldown"] < 1:
+                raise ValueError("cooldown harus >= 1")
+        elif tok.startswith("hyst="):
+            opts["hyst"] = float(tok.split("=")[1])
+            if opts["hyst"] < 0:
+                raise ValueError("hyst harus >= 0")
         elif tok in ("margin=actual", "buffer=actual"):
             opts[tok.split("=")[0] + "_load"] = "actual"
         else:
             raise ValueError(f"Opsi governor '{tok}' tidak dikenal")
     if disable:
         opts["disable"] = tuple(sorted(set(disable)))
+    if ("cooldown" in opts or "hyst" in opts) and not opts.get("hold_check"):
+        raise ValueError("cooldown/hyst hanya berarti bersama hold-check (tidak ada turun paksa tanpa itu)")
     return opts
 
 
@@ -127,6 +141,10 @@ def summarize(df, rebuf_penalty):
         **{f"exec_frac_{i}": float((df["exec_idx"] == i).mean()) for i in range(cfg.NUM_ACTIONS)},
         "override_rate": float((df["target_idx"] != df["exec_idx"]).mean()),
         "hold_check_rate": float(df["hold_checked"].mean()) if "hold_checked" in df else 0.0,
+        "forced_downs": int(df["hold_checked"].sum()) if "hold_checked" in df else 0,
+        "cooldown_block_rate": float(df["cooldown_blocked"].mean()) if "cooldown_blocked" in df else 0.0,
+        "hyst_block_rate": float(df["hyst_blocked"].mean()) if "hyst_blocked" in df else 0.0,
+        "upgrades": int((df["exec_idx"] > df["prev_idx"]).sum()),
     }
 
 

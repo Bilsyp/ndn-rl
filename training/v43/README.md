@@ -54,7 +54,11 @@ CSV ringkasan juga memuat `clamp_rate`, `panic_first3`, `target_frac_*`, `exec_f
   `v43_pure_r1_s42@gov:margin=actual` (margin memakai beban nyata segmen berikutnya, bukan bitrate nominal),
   `:buffer=actual`, `:no-margin`, `:no-buffer`, `:no-trend`, atau gabungan `:margin=actual,no-trend`.
   `:hold-check` (eksperimen) juga mengecek aksi "tahan level" dengan syarat buffer yang sama seperti gerbang buffer untuk naik,
-  dan turun multi-step ke level tertinggi yang lolos. `analyze_steps.py` mengukur dulu secara offline (recall/false alarm)
+  dan turun multi-step ke level tertinggi yang lolos.
+  `:cooldown=N` (butuh hold-check): N keputusan setelah turun paksa hold-check, NAIK diblok; turun/tahan tetap boleh dan unduhan
+  tidak pernah ditunda. `:hyst=G` (butuh hold-check): setelah turun paksa, naik ke level u hanya bila buffer > buffer_requirement(u) +
+  G x durasi segmen; kondisi hilang begitu satu kenaikan lolos. Hanya turun paksa hold-check yang memicu keduanya (bukan panic/veto/clamp).
+  `analyze_steps.py` menampilkan tabel siklus turun-paksa -> naik lagi (`bounce<=k_%`, `never_up_%`, `median_delay`). `analyze_steps.py` mengukur dulu secara offline (recall/false alarm)
   apakah stall di langkah hold sudah terlihat dari estimasi sebelum unduh (`warned`) atau karena kapasitas anjlok (`drop_big`).
 
 `v42_pure_s4x` bisa langsung dievaluasi di environment V43 (obs & aksi identik) tanpa training ulang.

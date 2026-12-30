@@ -10,6 +10,7 @@ Keluaran per (spec, scenario):
   * bitrate tereksekusi rata-rata 3 segmen pertama vs sisanya (biaya ramp-up)
   * tabel kerugian bitrate (exec - target) dan stall per penyebab override: panic (startup/tengah video), veto, clamp_up, clamp_down
   * stall di langkah ber-stall dibandingkan kontrafaktual "seandainya 240p" (berapa yang bisa dihindari level bitrate)
+  * siklus turun paksa -> naik lagi (bounce), dan penyebab override cooldown/hysteresis/hold_check
   * hold: stall yang bisa dihindari vs peringatan estimasi (warned/drop_big/drop_mild) dan recall/false alarm aturan hold-check
   * veto dipecah per gerbang (margin/buffer/trend) dan stall di langkah pass-through (hold/naik/turun)
 """
@@ -28,7 +29,7 @@ def n_episodes(g):
     return len(g[cols].drop_duplicates())
 
 
-CAUSES = ["panic_startup", "panic_midstream", "veto", "clamp_up", "clamp_down"]
+CAUSES = ["panic_startup", "panic_midstream", "hold_check", "cooldown", "hysteresis", "veto", "clamp_up", "clamp_down"]
 
 
 def classify(df):
@@ -42,9 +43,14 @@ def classify(df):
     panic, veto = df["panic"].to_numpy(bool), df["is_vetoed"].to_numpy(bool)
     cu, cd = df["clamped"].to_numpy(bool), df["down_clamped"].to_numpy(bool)
     early = (df["step"] < 3).to_numpy()
+    def flag(col):
+        return df[col].to_numpy(bool) if col in df.columns else np.zeros(len(df), dtype=bool)
     cause[over & cd] = "clamp_down"
     cause[over & cu] = "clamp_up"
     cause[over & veto] = "veto"
+    cause[over & flag("hold_checked")] = "hold_check"
+    cause[over & flag("hyst_blocked")] = "hysteresis"
+    cause[over & flag("cooldown_blocked")] = "cooldown"
     cause[over & panic & early] = "panic_startup"
     cause[over & panic & ~early] = "panic_midstream"
     return cause
@@ -199,6 +205,38 @@ def hold_diagnostics(df, assets):
     return pd.DataFrame(rows1), pd.DataFrame(rows2)
 
 
+def bounce_table(df):
+    """Siklus turun-paksa (hold-check) -> naik lagi. Untuk tiap turun paksa: apakah ada kenaikan tereksekusi dalam k
+    segmen berikutnya (bounce-back), dan berapa segmen sampai kenaikan berikutnya. bounce tinggi = hold-check dan
+    permintaan naik PPO saling tarik (switching naik tanpa manfaat)."""
+    if "hold_checked" not in df.columns or not df["hold_checked"].astype(bool).any():
+        return pd.DataFrame()
+    keys = ["spec", "scenario", "trace_idx"] + (["offset"] if "offset" in df.columns else [])
+    rows = []
+    for (spec, sc), g in df.groupby(["spec", "scenario"], sort=False):
+        n_ep = n_episodes(g)
+        delays, n_forced = [], 0
+        for _, ep in g.groupby(keys[2:], sort=False):
+            ep = ep.sort_values("step")
+            forced = ep["hold_checked"].to_numpy(bool)
+            up = (ep["exec_idx"] > ep["prev_idx"]).to_numpy(bool)
+            for t in np.flatnonzero(forced):
+                n_forced += 1
+                nxt = np.flatnonzero(up[t + 1:])
+                delays.append(int(nxt[0]) + 1 if len(nxt) else np.inf)
+        if not n_forced:
+            continue
+        d = np.asarray(delays, dtype=float)
+        r = {"spec": spec, "scenario": sc, "forced_down/ep": n_forced / n_ep,
+             "upgrades/ep": float((g["exec_idx"] > g["prev_idx"]).sum() / n_ep)}
+        for k in (1, 2, 3, 5):
+            r[f"bounce<={k}_%"] = 100.0 * float((d <= k).mean())
+        r["never_up_%"] = 100.0 * float(np.isinf(d).mean())
+        r["median_delay"] = float(np.median(d[np.isfinite(d)])) if np.isfinite(d).any() else np.nan
+        rows.append(r)
+    return pd.DataFrame(rows)
+
+
 def by_cause_table(df, ladder):
     """Per (spec, scenario, penyebab): frekuensi per episode, selisih bitrate nominal (exec - target) per episode
     dan per segmen, serta stall yang terjadi PADA langkah yang sama (bukan klaim kausal)."""
@@ -268,6 +306,12 @@ def main():
         print("load nom = bitrate nominal, act = beban segmen nyata. recall_% = porsi stall yang bisa dihindari yang "
               "ikut tertangkap; false_alarm_% = langkah ditandai yang sebenarnya tidak stall.")
         print(t2.round(2).to_string(index=False))
+    bt = bounce_table(df)
+    if len(bt):
+        print("\n=== Siklus turun paksa (hold-check) -> naik lagi ===")
+        print("bounce<=k_% = porsi turun paksa yang diikuti kenaikan tereksekusi dalam k segmen; never_up_% = tidak "
+              "naik lagi sampai episode selesai; median_delay = segmen sampai kenaikan berikutnya.")
+        print(bt.round(2).to_string(index=False))
     # spec yang governornya aktif = ada langkah dengan target != exec (spec nogov / heuristik tidak punya override)
     active = [sp for sp, x in df.groupby("spec") if (x["target_idx"] != x["exec_idx"]).any()]
     gov = df[df["spec"].isin(active)]

@@ -102,6 +102,8 @@ class AbrEnvV43(gym.Env):
         else:
             start_t = float(rng.uniform(0, len(mbps)))
 
+        self.gov_state = {"cooldown_left": 0, "held_down": False} if (
+            self.gov_opts and ("cooldown" in self.gov_opts or "hyst" in self.gov_opts)) else None
         self.link = NetworkLink(mbps, start_t)
         self.bw = BandwidthEstimator()
         self.tp_history = deque(maxlen=cfg.TREND_WINDOW)
@@ -143,7 +145,7 @@ class AbrEnvV43(gym.Env):
         if self.gov_opts and (self.gov_opts.get("margin_load") == "actual" or self.gov_opts.get("buffer_load") == "actual"):
             loads = np.array([self.assets.segment_megabits(a, seg) / seg_dur for a in range(cfg.NUM_ACTIONS)])
         g = apply_gov_mode(self.gov_mode, self.ladder, seg_dur, buffer, target_idx, prev_idx,
-                           est_mbps, vol, trend, self.gov_opts, loads)
+                           est_mbps, vol, trend, self.gov_opts, loads, self.gov_state)
         exec_idx = g["executed_idx"]
         panic = g["panic"]
         vetoed = g["is_vetoed"] and not panic
@@ -180,7 +182,8 @@ class AbrEnvV43(gym.Env):
         info = {
             "segment": seg, "seg_duration": seg_dur,
             "estimate_before": est_mbps, "megabits": self.assets.segment_megabits(exec_idx, seg),
-            "hold_checked": g["hold_checked"],
+            "hold_checked": g["hold_checked"], "cooldown_blocked": g["cooldown_blocked"],
+            "hyst_blocked": g["hyst_blocked"],
             "buffer": new_buffer, "buffer_before": buffer,
             "bitrate": float(self.ladder[exec_idx]),        # nominal MPD (Mbps) -> dasar QoE
             "effective_mbps": self.assets.segment_megabits(exec_idx, seg) / seg_dur,

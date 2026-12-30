@@ -25,14 +25,14 @@ def margin_ratio(buffer_s):
 def passthrough(target_idx):
     return {"executed_idx": target_idx, "is_vetoed": False, "clamped": False, "down_clamped": False,
             "violated": {g: False for g in cfg.GATES}, "panic": False, "buffer_req": -1.0,
-            "hold_checked": False}
+            "hold_checked": False, "cooldown_blocked": False, "hyst_blocked": False}
 
 
-GOV_OPTION_KEYS = {"disable", "margin_load", "buffer_load", "hold_check"}
+GOV_OPTION_KEYS = {"disable", "margin_load", "buffer_load", "hold_check", "cooldown", "hyst"}
 
 
 def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
-             opts=None, loads=None):
+             opts=None, loads=None, state=None):
     """
     opts (HANYA untuk ablasi evaluasi; default None = governor V42 persis):
       disable     : subset {"margin","buffer","trend"} -> gerbang itu selalu lolos
@@ -41,11 +41,20 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
       hold_check  : True -> aksi "tahan level" (target == current) juga dicek dengan syarat buffer yang SAMA seperti
                     gerbang buffer untuk naik (buffer > buffer_requirement(level)); kalau gagal, turun ke level tertinggi
                     yang lolos (boleh >1 step, tanpa batas turun). EKSPERIMEN, default mati.
+      cooldown    : N (int >= 1, butuh hold_check) -> N keputusan setelah turun paksa hold-check, NAIK diblok
+                    (turun dan tahan tetap boleh, unduhan tidak ditunda). Butuh `state` (dict per episode).
+      hyst        : G (segmen, butuh hold_check) -> setelah turun paksa, naik ke level u hanya bila
+                    buffer > buffer_requirement(u) + G * durasi segmen; kondisi hilang begitu satu kenaikan lolos.
+    state: dict mutabel per episode untuk cooldown/hyst ({"cooldown_left": int, "held_down": bool}); None = stateless.
     loads: beban aktual (Mbps) tiap level untuk segmen berikutnya; wajib kalau ada *_load == "actual".
     """
     opts = opts or {}
     disable = set(opts.get("disable", ()))
     out = passthrough(target_idx)
+    cd_active = False
+    if state is not None:
+        cd_active = state.get("cooldown_left", 0) > 0           # keputusan ini masih dalam cooldown
+        state["cooldown_left"] = max(state.get("cooldown_left", 0) - 1, 0)
 
     if buffer_s <= cfg.PANIC_THRESHOLD:
         out.update(executed_idx=0, is_vetoed=target_idx > 0, panic=True)
@@ -72,6 +81,9 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
                 while level > 0 and buffer_s <= req(level):
                     level -= 1
                 out.update(executed_idx=level, hold_checked=True)
+                if state is not None:
+                    state["cooldown_left"] = int(opts.get("cooldown", 0))
+                    state["held_down"] = "hyst" in opts
         return out
 
     proposed = min(target_idx, current_idx + cfg.GOV_MAX_UP_STEP)
@@ -81,6 +93,13 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
     buffer_req = buffer_requirement(ladder, proposed, est_mbps, volatility, seg_duration, buffer_load)
     out["buffer_req"] = buffer_req
 
+    if cd_active:                                               # cooldown: hanya upgrade yang diblok
+        out.update(executed_idx=current_idx, cooldown_blocked=True)
+        return out
+    if state is not None and state.get("held_down") and buffer_s <= buffer_req + opts["hyst"] * seg_duration:
+        out.update(executed_idx=current_idx, hyst_blocked=True)
+        return out
+
     margin_ref = loads[proposed] if opts.get("margin_load", "nominal") == "actual" else ladder[proposed]
     margin_ok = margin_ref <= est_mbps * margin_ratio(buffer_s) or "margin" in disable
     buffer_ok = buffer_s > buffer_req or "buffer" in disable
@@ -88,6 +107,8 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
 
     if margin_ok and buffer_ok and trend_ok:
         out["executed_idx"] = proposed
+        if state is not None:
+            state["held_down"] = False
         return out
 
     out.update(executed_idx=current_idx, is_vetoed=True,
@@ -96,11 +117,11 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
 
 
 def apply_gov_mode(mode, ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
-                   opts=None, loads=None):
+                   opts=None, loads=None, state=None):
     """full = governor V41c | panic = hanya rem darurat | none = usulan dieksekusi apa adanya."""
     if mode == "full":
         return governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
-                        opts, loads)
+                        opts, loads, state)
     out = passthrough(target_idx)
     if mode == "panic" and buffer_s <= cfg.PANIC_THRESHOLD:
         out.update(executed_idx=0, panic=True)
