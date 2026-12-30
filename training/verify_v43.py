@@ -213,6 +213,22 @@ def main():
     r = gv(o["g6"], 30.0, 3, 0, 50.0)
     check("G6: tanpa clamp + buffer/est besar -> target lolos", r["executed_idx"] == 3)
     check("G7 = governor penuh asli", parse_spec("v43_pure_r1_s42@g7")[1] == "full" and not (parse_spec("v43_pure_r1_s42@g7")[2] or {}).get("no_clamp"))
+    # G4 / G5 / G2a / G2b / skipstartup
+    o4 = parse_spec("v43_pure_r1_s42@g4")[2]; o5 = parse_spec("v43_pure_r1_s42@g5")[2]
+    o2a = parse_spec("v43_pure_r1_s42@g2a")[2]; o2b = parse_spec("v43_pure_r1_s42@g2b")[2]
+    r = gv(o4, 6.0, 3, 0, 0.5)
+    check("G4: gerbang buffer menolak naik saat buffer tipis (estimasi rendah, margin mati)", r["executed_idx"] == 0 and r["is_vetoed"])
+    r = gv(o4, 40.0, 3, 0, 5.0)
+    check("G4: buffer besar -> lolos saat est cukup (margin & trend mati), tanpa clamp", r["executed_idx"] == 3)
+    r = gv(o5, 40.0, 3, 0, 0.1, tr=-1.0)
+    check("G5: trend negatif memveto naik (margin/buffer mati)", r["executed_idx"] == 0 and r["is_vetoed"])
+    r = gv(o5, 2.0, 3, 0, 0.1, tr=0.0)
+    check("G5: trend datar -> lolos walau buffer tipis & est rendah", r["executed_idx"] == 3)
+    check("G2a: clamp naik aktif, turun bebas", gv(o2a, 30.0, 3, 0, 9.0)["executed_idx"] == 1 and gv(o2a, 30.0, 0, 3, 9.0)["executed_idx"] == 0)
+    check("G2b: naik bebas, clamp turun aktif", gv(o2b, 30.0, 3, 0, 9.0)["executed_idx"] == 3 and gv(o2b, 30.0, 0, 3, 9.0)["executed_idx"] == 2)
+    o6s = parse_spec("v43_pure_r1_s42@g6:skipstartup")[2]
+    check("G6 skipstartup: buffer 0 tidak dipaksa 240p; buffer>0 tetap dibatasi",
+          gv(o6s, 0.0, 3, 0, 5.0)["executed_idx"] == 3 and gv(o["g6"], 0.0, 3, 0, 5.0)["executed_idx"] == 0)
     check("fuzz 360 episode: obs di [0,1], tanpa NaN, selalu terminal", bad == 0, f"(pelanggaran {bad})")
     sys.exit(OK)
 

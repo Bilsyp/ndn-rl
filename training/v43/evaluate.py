@@ -35,7 +35,7 @@ from . import config as cfg
 from .environment import AbrEnvV43
 from .heuristics import HEURISTIC_POLICIES
 from .media_assets import MediaAssets
-from .network import load_traces, prepare_trace
+from .network import load_traces, prepare_trace, split_traces
 from .reward import qoe_linear
 
 MODE_TOKENS = {"gov": "full", "nogov": "none", "panic": "panic"}
@@ -48,6 +48,8 @@ ABLATION_PRESETS = {
     "g0": ("none", None),
     "g1": ("panic", None),
     "g2": ("full", {"no_panic": True, "disable": _ALL_GATES}),
+    "g2a": ("full", {"no_panic": True, "no_clamp_down": True, "disable": _ALL_GATES}),   # hanya clamp naik
+    "g2b": ("full", {"no_panic": True, "no_clamp_up": True, "disable": _ALL_GATES}),     # hanya clamp turun
     "g3": ("full", {"no_panic": True, "no_clamp": True, "disable": ("buffer", "trend"), "margin_load": "actual"}),
     "g4": ("full", {"no_panic": True, "no_clamp": True, "disable": ("margin", "trend")}),
     "g5": ("full", {"no_panic": True, "no_clamp": True, "disable": ("buffer", "margin")}),
@@ -84,7 +86,9 @@ def parse_gov_opts(text):
             opts["hyst"] = float(tok.split("=")[1])
             if opts["hyst"] < 0:
                 raise ValueError("hyst harus >= 0")
-        elif tok in ("no-panic", "no-clamp"):
+        elif tok == "skipstartup":
+            opts["predstall_skip0"] = True
+        elif tok in ("no-panic", "no-clamp", "no-clamp-up", "no-clamp-down"):
             opts[tok.replace("-", "_")] = True
         elif tok.startswith("predstall="):
             opts["predstall"] = float(tok.split("=")[1])
@@ -188,19 +192,29 @@ def trace_offsets(trace_len, n_offsets):
     return [trace_len * k / n_offsets for k in range(n_offsets)]
 
 
+def load_trace_set(which="test"):
+    """test (default) | val (15% dari train, split tetap yang sama dengan train.py) | path folder trace."""
+    if which == "test":
+        return load_traces(cfg.TEST_DIR)
+    if which == "val":
+        return split_traces(load_traces(cfg.TRAIN_DIR))[1]
+    return load_traces(which)
+
+
 def evaluate(specs, traces=None, rebuf_penalty=cfg.REBUF_PENALTY, scenarios=None, out_csv=None,
-             steps_csv=None, offsets=1, episodes_csv=None):
+             steps_csv=None, offsets=1, episodes_csv=None, trace_set="test"):
     """
     steps_csv : kalau diisi, tulis log PER-STEP (satu baris per segmen per episode) ke file ini.
     offsets   : jumlah titik awal per trace. 1 = mulai dari detik 0 (sama seperti sebelumnya, 8 episode/sel untuk
                 8 trace). N>1 = N titik awal berjarak sama -> N x lebih banyak episode, derau lebih kecil.
                 Kolom `n_episodes` dan `*_sem` (standard error antar episode) ikut dilaporkan.
+    trace_set : "test" (default) | "val" | path. Pilih/tuning aturan di "val", konfirmasi sekali di "test".
     episodes_csv : tulis satu baris per episode (spec, scenario, trace_idx, offset + metrik) untuk selisih berpasangan
                 (lihat paired_table / training/analyze_pairs.py).
     """
-    traces = traces or load_traces(cfg.TEST_DIR)
+    traces = traces or load_trace_set(trace_set)
     if not traces:
-        raise RuntimeError(f"Trace test kosong di {cfg.TEST_DIR}")
+        raise RuntimeError(f"Trace kosong untuk '{trace_set}'")
     assets = MediaAssets()
     scenarios = scenarios or cfg.EVAL_SCENARIOS
     rows, step_frames, ep_rows = [], [], []

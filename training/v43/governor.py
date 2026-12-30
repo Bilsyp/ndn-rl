@@ -29,7 +29,7 @@ def passthrough(target_idx):
 
 
 GOV_OPTION_KEYS = {"disable", "margin_load", "buffer_load", "hold_check", "cooldown", "hyst",
-                   "no_panic", "no_clamp", "predstall"}
+                   "no_panic", "no_clamp", "no_clamp_up", "no_clamp_down", "predstall", "predstall_skip0"}
 
 
 def _governor_core(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
@@ -48,6 +48,8 @@ def _governor_core(ladder, seg_duration, buffer_s, target_idx, current_idx, est_
                     buffer > buffer_requirement(u) + G * durasi segmen; kondisi hilang begitu satu kenaikan lolos.
       no_panic    : True -> rem darurat (buffer <= 5.1 dtk -> 240p) dimatikan (untuk membedah aturan satu per satu)
       no_clamp    : True -> batas naik/turun 1 step dimatikan (naik langsung ke usulan, turun langsung)
+      no_clamp_up / no_clamp_down : matikan salah satu arah saja (untuk memisahkan G2 menjadi G2a/G2b)
+      predstall_skip0 : True -> plafon predstall dilewati saat buffer 0 (langkah startup; tanpa ini selalu 240p)
       predstall   : K (float > 0) -> PLAFON prediksi-stall untuk SEMUA aksi (tahan/naik/turun): level l hanya boleh bila
                     (byte video+audio segmen berikutnya / estimasi + RTT) x K <= buffer. Pemeriksaan sederhana, tanpa
                     volatilitas dan tanpa faktor keamanan 2.0 seperti gerbang buffer. Butuh `loads`.
@@ -67,7 +69,7 @@ def _governor_core(ladder, seg_duration, buffer_s, target_idx, current_idx, est_
         return out
 
     if target_idx < current_idx:
-        if buffer_s < cfg.GOV_DOWN_FREE_BUFFER or opts.get("no_clamp"):
+        if buffer_s < cfg.GOV_DOWN_FREE_BUFFER or opts.get("no_clamp") or opts.get("no_clamp_down"):
             return out
         lowest = current_idx - cfg.GOV_MAX_DOWN_STEP
         if target_idx < lowest:
@@ -92,7 +94,7 @@ def _governor_core(ladder, seg_duration, buffer_s, target_idx, current_idx, est_
                     state["held_down"] = "hyst" in opts
         return out
 
-    proposed = target_idx if opts.get("no_clamp") else min(target_idx, current_idx + cfg.GOV_MAX_UP_STEP)
+    proposed = target_idx if (opts.get("no_clamp") or opts.get("no_clamp_up")) else min(target_idx, current_idx + cfg.GOV_MAX_UP_STEP)
     out["clamped"] = proposed != target_idx
 
     buffer_load = loads[proposed] if opts.get("buffer_load", "nominal") == "actual" else None
@@ -140,7 +142,8 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
     out = _governor_core(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
                          opts, loads, state)
     k = (opts or {}).get("predstall")
-    if k is not None and not out["panic"]:
+    skip0 = (opts or {}).get("predstall_skip0") and buffer_s <= 0
+    if k is not None and not out["panic"] and not skip0:
         ceiling = predstall_ceiling(buffer_s, est_mbps, seg_duration, loads, k)
         if out["executed_idx"] > ceiling:
             out.update(executed_idx=ceiling, predstall_capped=True)

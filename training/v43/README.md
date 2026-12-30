@@ -87,3 +87,9 @@ Satu model (mis. `v43_pure_r1_s42`) dievaluasi dengan tiap aturan governor berdi
     python training/analyze_pairs.py ...            # selisih berpasangan vs G0 / G7
 
 Suffix dapat menimpa preset (mis. `@g6:predstall=1.5`). Default governor tidak berubah (hash rollout identik).
+
+Tambahan setelah review PR 4:
+- `--traces val|test|<path>` (default `test`). `val` = 15% dari train (split tetap yang sama dengan `train.py`). Pilih/tuning aturan di `val`, konfirmasi sekali di `test`.
+- `@g2a` = hanya clamp naik, `@g2b` = hanya clamp turun (`@g2` = keduanya). Opsi `no-clamp-up` / `no-clamp-down`.
+- `@g6:skipstartup` melewati plafon predstall saat buffer 0 (langkah startup). Tanpa itu predstall selalu memilih 240p di segmen pertama; startup tidak dihitung rebuffering, jadi biayanya hanya kualitas/startup delay.
+- Tabel shadow: `recall_potential_%` adalah BATAS ATAS (stall - stall_if_240p di langkah yang ditandai), bukan stall yang pasti tercegah. `net_proxy` bukan QoE aktual (tanpa smoothness/efek buffer, dan kontrafaktual 240p belum tentu tercapai). Ukuran sebenarnya: selisih closed-loop G1-G7 vs G0 (`analyze_pairs.py`).

@@ -247,11 +247,14 @@ def shadow_rule_table(df, ladder, rebuf_penalty=3.4):
     Evaluasi tiap aturan governor SECARA TERPISAH pada lintasan tanpa governor (spec tanpa override, mis. @g0):
     pada tiap langkah, apakah aturan itu AKAN campur tangan (kolom shadow_*), dibandingkan dengan stall yang bisa
     dihindari (stall - stall_if_240p) di langkah yang sama.
-      recall_%     porsi detik stall-yang-bisa-dihindari yang jatuh di langkah yang ditandai aturan itu
+      recall_potential_%  porsi detik stall-yang-bisa-dihindari (stall - stall_if_240p) yang jatuh di langkah yang ditandai
+                   aturan itu. BATAS ATAS: aturan yang hanya turun satu level belum tentu mencapai 240p, dan hasil
+                   ini bukan stall yang pasti tercegah. Ukuran sebenarnya = selisih closed-loop G1-G7 vs G0.
       precision_%  porsi langkah yang ditandai yang memang punya stall yang bisa dihindari
       cost_dq/ep   bitrate nominal yang dikorbankan (target - level setelah aturan) dijumlah per episode
       net_proxy    (rebuf x stall tertangkap - cost_dq) / langkah per episode = taksiran QoE per segmen,
-                   TANPA efek smoothness/buffer ke langkah berikutnya, jadi hanya penunjuk urutan aturan.
+                   TANPA efek smoothness/buffer ke langkah berikutnya, dan memakai kontrafaktual 240p yang belum
+                   tentu tercapai. BUKAN QoE aktual; hanya penunjuk urutan aturan.
     Lintasan tanpa governor memberi evaluasi bersih tanpa umpan balik antar aturan; hasil closed-loop (G1–G7) tetap
     pembanding akhir.
     """
@@ -279,7 +282,7 @@ def shadow_rule_table(df, ladder, rebuf_penalty=3.4):
             caught = fl["av"].sum()
             rows.append({"spec": spec, "scenario": sc, "rule": rule, "fires/ep": len(fl) / n_ep,
                          "fire_%": 100.0 * len(fl) / n_steps,
-                         "recall_%": 100.0 * caught / tot_av if tot_av > 0 else np.nan,
+                         "recall_potential_%": 100.0 * caught / tot_av if tot_av > 0 else np.nan,
                          "precision_%": 100.0 * (fl["av"] > 0).mean() if len(fl) else np.nan,
                          "caught_s/ep": caught / n_ep, "cost_dq/ep": dq.sum() / n_ep,
                          "net_proxy": (rebuf_penalty * caught / n_ep - dq.sum() / n_ep) / (n_steps / n_ep)})
@@ -359,7 +362,7 @@ def main():
         st = shadow_rule_table(df, MediaAssets().nominal_mbps)
         if len(st):
             print("\n=== Aturan governor satu per satu pada lintasan TANPA governor (shadow) ===")
-            print("fires = berapa kali aturan akan campur tangan; recall/precision terhadap stall yang bisa dihindari "
+            print("fires = berapa kali aturan akan campur tangan; recall_potential (batas atas, bukan stall yang pasti tercegah)/precision terhadap stall yang bisa dihindari "
                   "(vs 240p); cost_dq = bitrate nominal yang dikorbankan; net_proxy = taksiran QoE/segmen (tanpa efek lanjutan).")
             print(st.round(3).to_string(index=False))
     bt = bounce_table(df)

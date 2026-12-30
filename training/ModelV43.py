@@ -41,6 +41,9 @@ def main():
     e.add_argument("--offsets", type=int, default=1,
                    help="titik awal per trace (default 1 = detik 0, sama seperti eval lama). "
                         "Pakai 10 untuk menekan derau: 10x episode, kolom *_sem = standard error")
+    e.add_argument("--traces", default="test",
+                   help="test (default) | val (15%% dari train, split tetap) | path folder trace. "
+                        "Pilih/tuning aturan di val, konfirmasi sekali di test")
     e.add_argument("--baseline", default=None,
                    help="spec pembanding: cetak selisih berpasangan (episode sama) semua spec lain - baseline, dengan SE")
     e.add_argument("--dump-steps", nargs="?", const=os.path.join(cfg.LOG_ROOT, "results", "eval_v43_steps.csv"),
@@ -64,7 +67,7 @@ def main():
             a.baseline = a.baseline or f"{a.ablation}@g0"
         if not a.specs:
             ap.error("eval butuh --specs atau --ablation")
-        df = evaluate(a.specs, rebuf_penalty=a.rebuf_penalty, out_csv=a.out, steps_csv=a.dump_steps, offsets=a.offsets,
+        df = evaluate(a.specs, rebuf_penalty=a.rebuf_penalty, out_csv=a.out, steps_csv=a.dump_steps, offsets=a.offsets, trace_set=a.traces,
                       episodes_csv=a.out.replace(".csv", "_episodes.csv"))
         print(df.round(3).to_string(index=False))
         print(f"\nCSV: {a.out}")
