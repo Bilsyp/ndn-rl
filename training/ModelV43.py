@@ -33,7 +33,9 @@ def main():
     t.add_argument("--force", action="store_true")
 
     e = sub.add_parser("eval")
-    e.add_argument("--specs", nargs="+", required=True)
+    e.add_argument("--specs", nargs="*", default=[])
+    e.add_argument("--ablation", default=None, metavar="RUN",
+                   help="bedah aturan governor: jalankan RUN@g0..g7 (mis. v43_pure_r1_s42); baseline otomatis g0")
     e.add_argument("--rebuf-penalty", type=float, default=cfg.REBUF_PENALTY)
     e.add_argument("--out", default=os.path.join(cfg.LOG_ROOT, "results", "eval_v43.csv"))
     e.add_argument("--offsets", type=int, default=1,
@@ -57,6 +59,11 @@ def main():
         import pandas as pd
         from v43.evaluate import evaluate
         pd.set_option("display.width", 200)
+        if a.ablation:
+            a.specs = list(a.specs) + [f"{a.ablation}@g{i}" for i in range(8)]
+            a.baseline = a.baseline or f"{a.ablation}@g0"
+        if not a.specs:
+            ap.error("eval butuh --specs atau --ablation")
         df = evaluate(a.specs, rebuf_penalty=a.rebuf_penalty, out_csv=a.out, steps_csv=a.dump_steps, offsets=a.offsets,
                       episodes_csv=a.out.replace(".csv", "_episodes.csv"))
         print(df.round(3).to_string(index=False))

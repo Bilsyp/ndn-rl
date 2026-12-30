@@ -190,6 +190,29 @@ def main():
                         break
                 else:
                     bad += 1   # episode tidak pernah berakhir
+
+    # --- preset ablasi G0-G7 (governor aturan satu per satu) ---
+    from v43.evaluate import ABLATION_PRESETS, parse_spec   # noqa: E402
+    from v43.governor import predstall_ceiling              # noqa: E402
+    lad = ladder
+    sd = 5.0
+    loads = lad.copy()
+    def gv(opts, buf, tgt, cur, est, vol=0.0, tr=0.0):
+        return governor(lad, sd, buf, tgt, cur, est, vol, tr, opts=opts, loads=loads, state={})
+    o = {g: parse_spec(f"v43_pure_r1_s42@{g}")[2] for g in ("g2", "g3", "g4", "g5", "g6")}
+    check("G0 = tanpa governor; G1 = mode panic", parse_spec("v43_pure_r1_s42@g0")[1] == "none" and parse_spec("v43_pure_r1_s42@g1")[1] == "panic")
+    check("G2: tanpa panic (buffer rendah tidak memaksa 240p)", gv(o["g2"], 2.0, 0, 0, 0.1)["panic"] is False)
+    r = gv(o["g2"], 30.0, 3, 0, 0.1)
+    check("G2: clamp +1 step tetap aktif, gerbang mati", r["executed_idx"] == 1)
+    r = gv(o["g3"], 30.0, 3, 0, 0.1)
+    check("G3: tanpa clamp (loncat), margin aktual menolak di est rendah", r["executed_idx"] == 0)
+    r = gv(o["g3"], 30.0, 3, 0, 50.0)
+    check("G3: est tinggi -> boleh loncat 0->3 tanpa clamp", r["executed_idx"] == 3)
+    r = gv(o["g6"], 4.0, 3, 0, 1.0)
+    check("G6: plafon prediksi stall memotong target", r["executed_idx"] == predstall_ceiling(4.0, 1.0, sd, loads, 1.0) and r["executed_idx"] < 3)
+    r = gv(o["g6"], 30.0, 3, 0, 50.0)
+    check("G6: tanpa clamp + buffer/est besar -> target lolos", r["executed_idx"] == 3)
+    check("G7 = governor penuh asli", parse_spec("v43_pure_r1_s42@g7")[1] == "full" and not (parse_spec("v43_pure_r1_s42@g7")[2] or {}).get("no_clamp"))
     check("fuzz 360 episode: obs di [0,1], tanpa NaN, selalu terminal", bad == 0, f"(pelanggaran {bad})")
     sys.exit(OK)
 

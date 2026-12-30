@@ -25,14 +25,15 @@ def margin_ratio(buffer_s):
 def passthrough(target_idx):
     return {"executed_idx": target_idx, "is_vetoed": False, "clamped": False, "down_clamped": False,
             "violated": {g: False for g in cfg.GATES}, "panic": False, "buffer_req": -1.0,
-            "hold_checked": False, "cooldown_blocked": False, "hyst_blocked": False}
+            "hold_checked": False, "cooldown_blocked": False, "hyst_blocked": False, "predstall_capped": False}
 
 
-GOV_OPTION_KEYS = {"disable", "margin_load", "buffer_load", "hold_check", "cooldown", "hyst"}
+GOV_OPTION_KEYS = {"disable", "margin_load", "buffer_load", "hold_check", "cooldown", "hyst",
+                   "no_panic", "no_clamp", "predstall"}
 
 
-def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
-             opts=None, loads=None, state=None):
+def _governor_core(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
+                   opts=None, loads=None, state=None):
     """
     opts (HANYA untuk ablasi evaluasi; default None = governor V42 persis):
       disable     : subset {"margin","buffer","trend"} -> gerbang itu selalu lolos
@@ -45,6 +46,11 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
                     (turun dan tahan tetap boleh, unduhan tidak ditunda). Butuh `state` (dict per episode).
       hyst        : G (segmen, butuh hold_check) -> setelah turun paksa, naik ke level u hanya bila
                     buffer > buffer_requirement(u) + G * durasi segmen; kondisi hilang begitu satu kenaikan lolos.
+      no_panic    : True -> rem darurat (buffer <= 5.1 dtk -> 240p) dimatikan (untuk membedah aturan satu per satu)
+      no_clamp    : True -> batas naik/turun 1 step dimatikan (naik langsung ke usulan, turun langsung)
+      predstall   : K (float > 0) -> PLAFON prediksi-stall untuk SEMUA aksi (tahan/naik/turun): level l hanya boleh bila
+                    (byte video+audio segmen berikutnya / estimasi + RTT) x K <= buffer. Pemeriksaan sederhana, tanpa
+                    volatilitas dan tanpa faktor keamanan 2.0 seperti gerbang buffer. Butuh `loads`.
     state: dict mutabel per episode untuk cooldown/hyst ({"cooldown_left": int, "held_down": bool}); None = stateless.
     loads: beban aktual (Mbps) tiap level untuk segmen berikutnya; wajib kalau ada *_load == "actual".
     """
@@ -56,12 +62,12 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
         cd_active = state.get("cooldown_left", 0) > 0           # keputusan ini masih dalam cooldown
         state["cooldown_left"] = max(state.get("cooldown_left", 0) - 1, 0)
 
-    if buffer_s <= cfg.PANIC_THRESHOLD:
+    if buffer_s <= cfg.PANIC_THRESHOLD and not opts.get("no_panic"):
         out.update(executed_idx=0, is_vetoed=target_idx > 0, panic=True)
         return out
 
     if target_idx < current_idx:
-        if buffer_s < cfg.GOV_DOWN_FREE_BUFFER:
+        if buffer_s < cfg.GOV_DOWN_FREE_BUFFER or opts.get("no_clamp"):
             return out
         lowest = current_idx - cfg.GOV_MAX_DOWN_STEP
         if target_idx < lowest:
@@ -86,7 +92,7 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
                     state["held_down"] = "hyst" in opts
         return out
 
-    proposed = min(target_idx, current_idx + cfg.GOV_MAX_UP_STEP)
+    proposed = target_idx if opts.get("no_clamp") else min(target_idx, current_idx + cfg.GOV_MAX_UP_STEP)
     out["clamped"] = proposed != target_idx
 
     buffer_load = loads[proposed] if opts.get("buffer_load", "nominal") == "actual" else None
@@ -114,6 +120,56 @@ def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, 
     out.update(executed_idx=current_idx, is_vetoed=True,
                violated={"margin": not margin_ok, "buffer": not buffer_ok, "trend": not trend_ok})
     return out
+
+
+def predicted_download_s(megabits, est_mbps):
+    return megabits / max(est_mbps, cfg.GOV_EST_FLOOR) + cfg.REQUEST_RTT_S
+
+
+def predstall_ceiling(buffer_s, est_mbps, seg_duration, loads, k):
+    """Level tertinggi yang waktu unduhnya (prediksi, dari estimasi) x k masih <= buffer. Minimal 0."""
+    for level in range(len(loads) - 1, 0, -1):
+        if predicted_download_s(loads[level] * seg_duration, est_mbps) * k <= buffer_s:
+            return level
+    return 0
+
+
+def governor(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
+             opts=None, loads=None, state=None):
+    """Governor V42 (default) + opsi ablasi/eksperimen. Plafon predstall diterapkan SESUDAH aturan lain."""
+    out = _governor_core(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
+                         opts, loads, state)
+    k = (opts or {}).get("predstall")
+    if k is not None and not out["panic"]:
+        ceiling = predstall_ceiling(buffer_s, est_mbps, seg_duration, loads, k)
+        if out["executed_idx"] > ceiling:
+            out.update(executed_idx=ceiling, predstall_capped=True)
+    return out
+
+
+def shadow_flags(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend, loads,
+                 pred_k=1.0):
+    """
+    Apakah tiap aturan AKAN campur tangan pada usulan ini, dievaluasi terpisah (tidak ada yang dieksekusi).
+    Dipakai untuk log bayangan di run tanpa governor: precision/recall tiap aturan terhadap stall, tanpa efek umpan balik.
+    Aturan naik (margin/buffer/trend) dievaluasi pada level usulan (tanpa clamp). `cap_level` = level yang
+    dihasilkan plafon predstall (target jika tidak aktif).
+    """
+    up = target_idx > current_idx
+    est = max(est_mbps, cfg.GOV_EST_FLOOR)
+    flags = {
+        "panic": buffer_s <= cfg.PANIC_THRESHOLD and target_idx > 0,
+        "clamp_up": up and target_idx > current_idx + cfg.GOV_MAX_UP_STEP,
+        "clamp_down": (target_idx < current_idx - cfg.GOV_MAX_DOWN_STEP and buffer_s >= cfg.GOV_DOWN_FREE_BUFFER),
+        "margin_nom": up and ladder[target_idx] > est_mbps * margin_ratio(buffer_s),
+        "margin_act": up and loads[target_idx] > est_mbps * margin_ratio(buffer_s),
+        "buffer": up and buffer_s <= buffer_requirement(ladder, target_idx, est_mbps, volatility, seg_duration),
+        "trend": up and (trend / est) < cfg.GOV_TREND_REL_MIN,
+    }
+    cap = predstall_ceiling(buffer_s, est_mbps, seg_duration, loads, pred_k)
+    flags["predstall"] = cap < target_idx
+    flags["cap_level"] = min(cap, target_idx)
+    return flags
 
 
 def apply_gov_mode(mode, ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,

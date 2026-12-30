@@ -17,7 +17,7 @@ from gymnasium import spaces
 
 from . import config as cfg
 from .estimator import BandwidthEstimator, compute_trend
-from .governor import apply_gov_mode
+from .governor import apply_gov_mode, shadow_flags
 from .media_assets import MediaAssets
 from .network import NetworkLink, prepare_trace
 from .reward import compute_reward
@@ -28,7 +28,8 @@ class AbrEnvV43(gym.Env):
 
     def __init__(self, traces, gov_mode="full", reward_mode="r1", assets=None, scale_mode="scaled",
                  episode_mode="train", rebuf_penalty=cfg.REBUF_PENALTY, veto_penalty=False,
-                 r2_weight=cfg.R2_BUFFER_WEIGHT, gov_opts=None, log_counterfactual=False):
+                 r2_weight=cfg.R2_BUFFER_WEIGHT, gov_opts=None, log_counterfactual=False,
+                 log_shadow=False):
         """
         gov_mode     : full | panic | none
         reward_mode  : r0 | r1 | r2
@@ -37,6 +38,8 @@ class AbrEnvV43(gym.Env):
         gov_opts     : opsi ablasi governor (lihat governor.governor); None = governor V42 persis. Hanya untuk evaluasi.
         log_counterfactual : tambahkan info["stall_if_240p"] (stall pada langkah ini seandainya level 0 dipilih,
                              simulasi link yang sama dari titik waktu yang sama). Satu simulasi unduhan ekstra per langkah.
+        log_shadow   : catat `shadow_*` = apakah tiap aturan governor AKAN campur tangan pada usulan ini
+                       (dievaluasi terpisah, tidak dieksekusi). Bermakna terutama pada run G0 (tanpa governor).
         """
         super().__init__()
         assert traces, "List trace kosong"
@@ -53,6 +56,7 @@ class AbrEnvV43(gym.Env):
         self.r2_weight = r2_weight
         self.gov_opts = gov_opts
         self.log_counterfactual = log_counterfactual
+        self.log_shadow = log_shadow
         self.assets = assets or MediaAssets()
         self.ladder = self.assets.nominal_mbps          # referensi bitrate (governor, reward, heuristik)
         self.num_segments = self.assets.num_segments
@@ -142,7 +146,10 @@ class AbrEnvV43(gym.Env):
         trend = compute_trend(self.tp_history)
 
         loads = None
-        if self.gov_opts and (self.gov_opts.get("margin_load") == "actual" or self.gov_opts.get("buffer_load") == "actual"):
+        need_loads = self.log_shadow or (self.gov_opts and (
+            self.gov_opts.get("margin_load") == "actual" or self.gov_opts.get("buffer_load") == "actual"
+            or self.gov_opts.get("predstall") is not None))
+        if need_loads:
             loads = np.array([self.assets.segment_megabits(a, seg) / seg_dur for a in range(cfg.NUM_ACTIONS)])
         g = apply_gov_mode(self.gov_mode, self.ladder, seg_dur, buffer, target_idx, prev_idx,
                            est_mbps, vol, trend, self.gov_opts, loads, self.gov_state)
@@ -151,6 +158,9 @@ class AbrEnvV43(gym.Env):
         vetoed = g["is_vetoed"] and not panic
         violated = g["violated"]
 
+        shadow = None
+        if self.log_shadow:
+            shadow = shadow_flags(self.ladder, seg_dur, buffer, target_idx, prev_idx, est_mbps, vol, trend, loads)
         t_before = self.link.t
         dt, seg_tp = self._download(exec_idx, seg)
         stall_cf = None
@@ -183,7 +193,7 @@ class AbrEnvV43(gym.Env):
             "segment": seg, "seg_duration": seg_dur,
             "estimate_before": est_mbps, "megabits": self.assets.segment_megabits(exec_idx, seg),
             "hold_checked": g["hold_checked"], "cooldown_blocked": g["cooldown_blocked"],
-            "hyst_blocked": g["hyst_blocked"],
+            "hyst_blocked": g["hyst_blocked"], "predstall_capped": g["predstall_capped"],
             "buffer": new_buffer, "buffer_before": buffer,
             "bitrate": float(self.ladder[exec_idx]),        # nominal MPD (Mbps) -> dasar QoE
             "effective_mbps": self.assets.segment_megabits(exec_idx, seg) / seg_dur,
@@ -197,4 +207,6 @@ class AbrEnvV43(gym.Env):
         }
         if stall_cf is not None:
             info["stall_if_240p"] = stall_cf
+        if shadow is not None:
+            info.update({f"shadow_{k}": v for k, v in shadow.items()})
         return self._obs(), reward, terminated, False, info

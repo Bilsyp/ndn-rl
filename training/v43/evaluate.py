@@ -15,6 +15,11 @@ Spec: <nama>@<mode>[:<opsi>,<opsi>...]
                                             (turun/tahan tetap boleh; unduhan tidak ditunda)
          hyst=G                             EKSPERIMEN (butuh hold-check): setelah turun paksa, naik ke level u hanya bila
                                             buffer > buffer_requirement(u) + G x durasi segmen (G dalam segmen, mis. 1)
+Preset bedah aturan (mode = g0..g7, satu aturan governor per konfigurasi, model sama):
+  g0 Pure PPO | g1 Panic only | g2 Clamp only | g3 Actual margin only | g4 Buffer gate only | g5 Trend only
+  g6 Predicted stall only (plafon prediksi-stall, opsi predstall=K) | g7 Governor original
+  mis. v43_pure_r1_s42@g6  atau  v43_pure_r1_s42@g6:predstall=1.5  (opsi sufiks menimpa/menambah preset)
+  opsi tambahan: no-panic | no-clamp | predstall=K
 Contoh: rate@nogov  v42_pure_s42@nogov  v43_pure_r1_s42  v43_pure_r1_s42@gov  v43_gov_r1_s42@nogov
         v43_pure_r1_s42@gov:margin=actual  v43_pure_r1_s42@gov:no-margin  v43_pure_r1_s42@gov:margin=actual,no-trend
 
@@ -34,6 +39,21 @@ from .network import load_traces, prepare_trace
 from .reward import qoe_linear
 
 MODE_TOKENS = {"gov": "full", "nogov": "none", "panic": "panic"}
+
+_ALL_GATES = ("buffer", "margin", "trend")
+# Preset bedah aturan governor, satu aturan per konfigurasi (semua tanpa aturan lain; ladder/estimator sama).
+#   g0 Pure PPO | g1 Panic only | g2 Clamp only | g3 Actual margin only | g4 Buffer gate only | g5 Trend only
+#   g6 Predicted stall only (plafon prediksi-stall) | g7 Governor original
+ABLATION_PRESETS = {
+    "g0": ("none", None),
+    "g1": ("panic", None),
+    "g2": ("full", {"no_panic": True, "disable": _ALL_GATES}),
+    "g3": ("full", {"no_panic": True, "no_clamp": True, "disable": ("buffer", "trend"), "margin_load": "actual"}),
+    "g4": ("full", {"no_panic": True, "no_clamp": True, "disable": ("margin", "trend")}),
+    "g5": ("full", {"no_panic": True, "no_clamp": True, "disable": ("buffer", "margin")}),
+    "g6": ("full", {"no_panic": True, "no_clamp": True, "disable": _ALL_GATES, "predstall": 1.0}),
+    "g7": ("full", None),
+}
 
 
 def _model_path(run):
@@ -64,6 +84,12 @@ def parse_gov_opts(text):
             opts["hyst"] = float(tok.split("=")[1])
             if opts["hyst"] < 0:
                 raise ValueError("hyst harus >= 0")
+        elif tok in ("no-panic", "no-clamp"):
+            opts[tok.replace("-", "_")] = True
+        elif tok.startswith("predstall="):
+            opts["predstall"] = float(tok.split("=")[1])
+            if opts["predstall"] <= 0:
+                raise ValueError("predstall harus > 0")
         elif tok in ("margin=actual", "buffer=actual"):
             opts[tok.split("=")[0] + "_load"] = "actual"
         else:
@@ -79,7 +105,15 @@ def parse_spec(spec):
     """-> (nama, mode governor env, opsi ablasi atau None)."""
     head, _, opt_text = spec.partition(":")
     name, _, mode = head.partition("@")
-    opts = parse_gov_opts(opt_text)
+    extra = parse_gov_opts(opt_text) if mode.lower() not in ABLATION_PRESETS or opt_text else None
+    preset = ABLATION_PRESETS.get(mode.lower())
+    if preset:                                    # @g0 .. @g7 (+ sufiks opsi menimpa/menambah preset)
+        mode = {"none": "nogov", "panic": "panic", "full": "gov"}[preset[0]]
+        opts = dict(preset[1]) if preset[1] else None
+        if extra:
+            opts = {**(opts or {}), **extra}
+    else:
+        opts = extra
     if name in HEURISTIC_POLICIES:
         if not mode:
             raise ValueError(f"'{spec}': heuristik butuh @mode (mis. {name}@nogov)")
@@ -140,6 +174,7 @@ def summarize(df, rebuf_penalty):
         **{f"target_frac_{i}": float((df["target_idx"] == i).mean()) for i in range(cfg.NUM_ACTIONS)},
         **{f"exec_frac_{i}": float((df["exec_idx"] == i).mean()) for i in range(cfg.NUM_ACTIONS)},
         "override_rate": float((df["target_idx"] != df["exec_idx"]).mean()),
+        "predstall_cap_rate": float(df["predstall_capped"].mean()) if "predstall_capped" in df else 0.0,
         "hold_check_rate": float(df["hold_checked"].mean()) if "hold_checked" in df else 0.0,
         "forced_downs": int(df["hold_checked"].sum()) if "hold_checked" in df else 0,
         "cooldown_block_rate": float(df["cooldown_blocked"].mean()) if "cooldown_blocked" in df else 0.0,
@@ -176,7 +211,8 @@ def evaluate(specs, traces=None, rebuf_penalty=cfg.REBUF_PENALTY, scenarios=None
             print(f"Model {name} tidak ditemukan, dilewati")
             continue
         env = AbrEnvV43(traces, gov_mode=gov_mode, reward_mode="r1", episode_mode="full",
-                        rebuf_penalty=rebuf_penalty, assets=assets, gov_opts=gov_opts, log_counterfactual=True)
+                        rebuf_penalty=rebuf_penalty, assets=assets, gov_opts=gov_opts, log_counterfactual=True,
+                        log_shadow=True)
         for label, mean in scenarios:
             scale = "native" if mean is None else "scaled"
             per_ep = []

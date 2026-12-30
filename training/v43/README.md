@@ -66,3 +66,24 @@ CSV ringkasan juga memuat `clamp_rate`, `panic_first3`, `target_frac_*`, `exec_f
 ## Belum ada
 Export ONNX + contract per-family untuk client (`shared/contract.js` masih hardcode ladder V42), audio nyata,
 kalibrasi sim↔real (concurrency 4 di client NDN belum dimodelkan), dan hasil training (trace Mahimahi di-gitignore).
+
+## Ablasi governor aturan-per-aturan (G0–G7)
+
+Satu model (mis. `v43_pure_r1_s42`) dievaluasi dengan tiap aturan governor berdiri sendiri:
+
+| preset | isi |
+|---|---|
+| `@g0` | Pure PPO (tanpa governor) + log bayangan (`shadow_*`) |
+| `@g1` | hanya panic |
+| `@g2` | hanya clamp ±1 step |
+| `@g3` | hanya gerbang margin (beban aktual, tanpa clamp) |
+| `@g4` | hanya gerbang buffer |
+| `@g5` | hanya gerbang trend |
+| `@g6` | hanya plafon prediksi stall (`predstall=K`, default 1.0) |
+| `@g7` | governor asli penuh |
+
+    python training/ModelV43.py eval --ablation v43_pure_r1_s42 --offsets 10 --dump-steps steps.csv
+    python training/analyze_steps.py steps.csv      # tabel "aturan satu per satu" memakai lintasan @g0
+    python training/analyze_pairs.py ...            # selisih berpasangan vs G0 / G7
+
+Suffix dapat menimpa preset (mis. `@g6:predstall=1.5`). Default governor tidak berubah (hash rollout identik).

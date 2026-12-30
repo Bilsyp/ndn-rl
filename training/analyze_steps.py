@@ -10,6 +10,7 @@ Keluaran per (spec, scenario):
   * bitrate tereksekusi rata-rata 3 segmen pertama vs sisanya (biaya ramp-up)
   * tabel kerugian bitrate (exec - target) dan stall per penyebab override: panic (startup/tengah video), veto, clamp_up, clamp_down
   * stall di langkah ber-stall dibandingkan kontrafaktual "seandainya 240p" (berapa yang bisa dihindari level bitrate)
+  * (lintasan tanpa governor) aturan satu per satu: fires, recall/precision terhadap stall yang bisa dihindari, cost, net_proxy
   * siklus turun paksa -> naik lagi (bounce), dan penyebab override cooldown/hysteresis/hold_check
   * hold: stall yang bisa dihindari vs peringatan estimasi (warned/drop_big/drop_mild) dan recall/false alarm aturan hold-check
   * veto dipecah per gerbang (margin/buffer/trend) dan stall di langkah pass-through (hold/naik/turun)
@@ -29,7 +30,7 @@ def n_episodes(g):
     return len(g[cols].drop_duplicates())
 
 
-CAUSES = ["panic_startup", "panic_midstream", "hold_check", "cooldown", "hysteresis", "veto", "clamp_up", "clamp_down"]
+CAUSES = ["panic_startup", "panic_midstream", "hold_check", "cooldown", "hysteresis", "predstall", "veto", "clamp_up", "clamp_down"]
 
 
 def classify(df):
@@ -49,6 +50,7 @@ def classify(df):
     cause[over & cu] = "clamp_up"
     cause[over & veto] = "veto"
     cause[over & flag("hold_checked")] = "hold_check"
+    cause[over & flag("predstall_capped")] = "predstall"
     cause[over & flag("hyst_blocked")] = "hysteresis"
     cause[over & flag("cooldown_blocked")] = "cooldown"
     cause[over & panic & early] = "panic_startup"
@@ -237,6 +239,53 @@ def bounce_table(df):
     return pd.DataFrame(rows)
 
 
+SHADOW_RULES = ["panic", "clamp_up", "clamp_down", "margin_nom", "margin_act", "buffer", "trend", "predstall"]
+
+
+def shadow_rule_table(df, ladder, rebuf_penalty=3.4):
+    """
+    Evaluasi tiap aturan governor SECARA TERPISAH pada lintasan tanpa governor (spec tanpa override, mis. @g0):
+    pada tiap langkah, apakah aturan itu AKAN campur tangan (kolom shadow_*), dibandingkan dengan stall yang bisa
+    dihindari (stall - stall_if_240p) di langkah yang sama.
+      recall_%     porsi detik stall-yang-bisa-dihindari yang jatuh di langkah yang ditandai aturan itu
+      precision_%  porsi langkah yang ditandai yang memang punya stall yang bisa dihindari
+      cost_dq/ep   bitrate nominal yang dikorbankan (target - level setelah aturan) dijumlah per episode
+      net_proxy    (rebuf x stall tertangkap - cost_dq) / langkah per episode = taksiran QoE per segmen,
+                   TANPA efek smoothness/buffer ke langkah berikutnya, jadi hanya penunjuk urutan aturan.
+    Lintasan tanpa governor memberi evaluasi bersih tanpa umpan balik antar aturan; hasil closed-loop (G1–G7) tetap
+    pembanding akhir.
+    """
+    rows = []
+    d0 = df.reset_index(drop=True).copy()
+    d0["av"] = (d0["stalling"] - d0["stall_if_240p"]).clip(lower=0)
+    cur, tgt = d0["prev_idx"].to_numpy(), d0["target_idx"].to_numpy()
+    after = {
+        "panic": np.zeros(len(d0), dtype=int),
+        "clamp_up": np.minimum(tgt, cur + 1),
+        "clamp_down": np.maximum(tgt, cur - 1),
+        "margin_nom": cur, "margin_act": cur, "buffer": cur, "trend": cur,
+        "predstall": d0["shadow_cap_level"].to_numpy(int),
+    }
+    for (spec, sc), g in d0.groupby(["spec", "scenario"], sort=False):
+        if (g["target_idx"] != g["exec_idx"]).any():
+            continue                                         # hanya lintasan tanpa governor
+        n_ep, n_steps = n_episodes(g), len(g)
+        tot_av = g["av"].sum()
+        idx = g.index
+        for rule in SHADOW_RULES:
+            f = g[f"shadow_{rule}"].astype(bool)
+            fl = g[f]
+            dq = ladder[tgt[idx[f.to_numpy()]]] - ladder[after[rule][idx[f.to_numpy()]]]
+            caught = fl["av"].sum()
+            rows.append({"spec": spec, "scenario": sc, "rule": rule, "fires/ep": len(fl) / n_ep,
+                         "fire_%": 100.0 * len(fl) / n_steps,
+                         "recall_%": 100.0 * caught / tot_av if tot_av > 0 else np.nan,
+                         "precision_%": 100.0 * (fl["av"] > 0).mean() if len(fl) else np.nan,
+                         "caught_s/ep": caught / n_ep, "cost_dq/ep": dq.sum() / n_ep,
+                         "net_proxy": (rebuf_penalty * caught / n_ep - dq.sum() / n_ep) / (n_steps / n_ep)})
+    return pd.DataFrame(rows)
+
+
 def by_cause_table(df, ladder):
     """Per (spec, scenario, penyebab): frekuensi per episode, selisih bitrate nominal (exec - target) per episode
     dan per segmen, serta stall yang terjadi PADA langkah yang sama (bukan klaim kausal)."""
@@ -306,6 +355,13 @@ def main():
         print("load nom = bitrate nominal, act = beban segmen nyata. recall_% = porsi stall yang bisa dihindari yang "
               "ikut tertangkap; false_alarm_% = langkah ditandai yang sebenarnya tidak stall.")
         print(t2.round(2).to_string(index=False))
+    if "shadow_panic" in df.columns and "stall_if_240p" in df.columns:
+        st = shadow_rule_table(df, MediaAssets().nominal_mbps)
+        if len(st):
+            print("\n=== Aturan governor satu per satu pada lintasan TANPA governor (shadow) ===")
+            print("fires = berapa kali aturan akan campur tangan; recall/precision terhadap stall yang bisa dihindari "
+                  "(vs 240p); cost_dq = bitrate nominal yang dikorbankan; net_proxy = taksiran QoE/segmen (tanpa efek lanjutan).")
+            print(st.round(3).to_string(index=False))
     bt = bounce_table(df)
     if len(bt):
         print("\n=== Siklus turun paksa (hold-check) -> naik lagi ===")
