@@ -89,7 +89,14 @@ Satu model (mis. `v43_pure_r1_s42`) dievaluasi dengan tiap aturan governor berdi
 Suffix dapat menimpa preset (mis. `@g6:predstall=1.5`). Default governor tidak berubah (hash rollout identik).
 
 Tambahan setelah review PR 4:
-- `--traces val|test|<path>` (default `test`). `val` = 15% dari train (split tetap yang sama dengan `train.py`). Pilih/tuning aturan di `val`, konfirmasi sekali di `test`.
+- `--traces val|test|train|<path>` (default `test`). `val` = `traces_folder/split_traces/validation_traces`. Pilih/tuning aturan di `val`, konfirmasi sekali di `test`.
 - `@g2a` = hanya clamp naik, `@g2b` = hanya clamp turun (`@g2` = keduanya). Opsi `no-clamp-up` / `no-clamp-down`.
 - `@g6:skipstartup` melewati plafon predstall saat buffer 0 (langkah startup). Tanpa itu predstall selalu memilih 240p di segmen pertama; startup tidak dihitung rebuffering, jadi biayanya hanya kualitas/startup delay.
 - Tabel shadow: `recall_potential_%` adalah BATAS ATAS (stall - stall_if_240p di langkah yang ditandai), bukan stall yang pasti tercegah. `net_proxy` bukan QoE aktual (tanpa smoothness/efek buffer, dan kontrafaktual 240p belum tentu tercapai). Ukuran sebenarnya: selisih closed-loop G1-G7 vs G0 (`analyze_pairs.py`).
+
+## Dataset split eksplisit
+V43 tidak lagi memotong validasi dari train. `config.py` menunjuk tiga folder: `traces_folder/split_traces/{train_traces, validation_traces, test_traces}` (+ `split_manifest.json`, hanya dilaporkan keberadaannya).
+- `train.py`: PPO dilatih di `train_traces`; best model (EvalCallback) dipilih di `validation_traces`.
+- `evaluate.py`: default `test_traces`; `--traces val` untuk tuning aturan governor.
+- `check_disjoint()` dijalankan di training dan eval: gagal bila ada trace dengan isi sama (sha1) di dua split; nama file sama dengan isi berbeda hanya peringatan.
+- Model lama (V43 dengan validasi internal 15% dari train lama di `mahimahi_traces/`) tidak sebanding; latih ulang.

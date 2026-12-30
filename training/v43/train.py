@@ -11,7 +11,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecNorm
 from . import config as cfg
 from .environment import AbrEnvV43
 from .media_assets import MediaAssets
-from .network import load_traces, split_traces
+from .network import check_disjoint, load_traces
 
 
 def run_dir(variant, reward, seed):
@@ -57,10 +57,14 @@ def train_one(variant, reward, seed, steps=cfg.TOTAL_STEPS, rebuf_penalty=cfg.RE
     os.makedirs(mdir, exist_ok=True)
     set_random_seed(seed)
 
-    all_train = load_traces(cfg.TRAIN_DIR)
-    if len(all_train) < 2:
+    sizes = check_disjoint()                      # train / validation / test tidak boleh bocor
+    train_traces = load_traces(cfg.TRAIN_DIR)
+    val_traces = load_traces(cfg.VAL_DIR)
+    if len(train_traces) < 2:
         raise RuntimeError(f"Trace training kurang di {cfg.TRAIN_DIR} (folder di-gitignore, taruh trace Mahimahi di sana)")
-    train_traces, val_traces = split_traces(all_train)
+    if not val_traces:
+        raise RuntimeError(f"Trace validasi kosong di {cfg.VAL_DIR}: V43 tidak lagi memotong validasi dari train")
+    print(f"Split eksplisit: {sizes} (manifest: {cfg.SPLIT_MANIFEST}, ada={os.path.exists(cfg.SPLIT_MANIFEST)})")
     assets = MediaAssets()
 
     env_kw = dict(gov_mode=gov_mode, reward_mode=reward, rebuf_penalty=rebuf_penalty,

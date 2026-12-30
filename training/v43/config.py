@@ -90,15 +90,18 @@ R2_BUFFER_WEIGHT = 0.5
 NUM_CPU = 4
 TOTAL_STEPS = 2_000_000
 CHECKPOINT_EVERY = 100_000        # 100k/300k/500k/1M/2M semuanya kelipatan ini
-VAL_FRACTION = 0.15
-SPLIT_SEED = 42
 GAMMA = 0.99
 DEFAULT_SEEDS = [42, 43, 44]
 EVAL_RESET_SEED = 1234
 VARIANTS = {"gov": "full", "pure": "none"}      # varian -> mode governor saat training
 
-TRAIN_DIR = os.path.join(REPO_ROOT, "traces_folder", "mahimahi_traces", "train_traces")
-TEST_DIR = os.path.join(REPO_ROOT, "traces_folder", "mahimahi_traces", "test_traces")
+# Dataset sudah di-split di luar kode (tidak ada validation split internal lagi):
+#   traces_folder/split_traces/{train_traces, validation_traces, test_traces} + split_manifest.json
+SPLIT_ROOT = os.path.join(REPO_ROOT, "traces_folder", "split_traces")
+TRAIN_DIR = os.path.join(SPLIT_ROOT, "train_traces")        # training PPO
+VAL_DIR = os.path.join(SPLIT_ROOT, "validation_traces")     # pemilihan best model + tuning aturan governor
+TEST_DIR = os.path.join(SPLIT_ROOT, "test_traces")          # laporan akhir (sekali)
+SPLIT_MANIFEST = os.path.join(SPLIT_ROOT, "split_manifest.json")
 MODEL_ROOT = os.path.join(REPO_ROOT, "models", "v43")
 LOG_ROOT = os.path.join(REPO_ROOT, "logs", "rl_logs_v43")
 

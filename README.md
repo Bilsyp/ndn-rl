@@ -76,6 +76,7 @@ python training/ModelV42.py all --variants gov pure --seeds 42 43 44
 Trace yang dibutuhkan:
 
 - `traces_folder/mahimahi_traces/{train_traces,test_traces}` (V40–V42)
+- `traces_folder/split_traces/{train_traces,validation_traces,test_traces}` + `split_manifest.json` (V43, split eksplisit, tanpa validation split internal)
 - `traces_folder/scaled_traces/{train_traces,test_traces}` (V42b)
 
 Contoh perintah lain ada di docstring bagian atas tiap file.

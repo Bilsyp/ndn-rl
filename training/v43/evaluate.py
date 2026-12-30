@@ -35,7 +35,7 @@ from . import config as cfg
 from .environment import AbrEnvV43
 from .heuristics import HEURISTIC_POLICIES
 from .media_assets import MediaAssets
-from .network import load_traces, prepare_trace, split_traces
+from .network import check_disjoint, load_split, load_traces, prepare_trace
 from .reward import qoe_linear
 
 MODE_TOKENS = {"gov": "full", "nogov": "none", "panic": "panic"}
@@ -193,11 +193,10 @@ def trace_offsets(trace_len, n_offsets):
 
 
 def load_trace_set(which="test"):
-    """test (default) | val (15% dari train, split tetap yang sama dengan train.py) | path folder trace."""
-    if which == "test":
-        return load_traces(cfg.TEST_DIR)
-    if which == "val":
-        return split_traces(load_traces(cfg.TRAIN_DIR))[1]
+    """test (default) | val/validation | train | path folder trace. Folder split eksplisit (config.py)."""
+    if which in ("test", "val", "validation", "train"):
+        check_disjoint()
+        return load_split(which)
     return load_traces(which)
 
 
@@ -208,7 +207,7 @@ def evaluate(specs, traces=None, rebuf_penalty=cfg.REBUF_PENALTY, scenarios=None
     offsets   : jumlah titik awal per trace. 1 = mulai dari detik 0 (sama seperti sebelumnya, 8 episode/sel untuk
                 8 trace). N>1 = N titik awal berjarak sama -> N x lebih banyak episode, derau lebih kecil.
                 Kolom `n_episodes` dan `*_sem` (standard error antar episode) ikut dilaporkan.
-    trace_set : "test" (default) | "val" | path. Pilih/tuning aturan di "val", konfirmasi sekali di "test".
+    trace_set : "test" (default) | "val" | "train" | path (folder validation_traces/test_traces eksplisit). Pilih/tuning aturan di "val", konfirmasi sekali di "test".
     episodes_csv : tulis satu baris per episode (spec, scenario, trace_idx, offset + metrik) untuk selisih berpasangan
                 (lihat paired_table / training/analyze_pairs.py).
     """

@@ -1,4 +1,5 @@
 """network.py — trace Mahimahi + NetworkLink (model link identik V42) + dua mode skala."""
+import hashlib
 import os
 
 import numpy as np
@@ -32,14 +33,40 @@ def load_traces(folder):
     return traces
 
 
-def split_traces(traces, val_fraction=cfg.VAL_FRACTION, seed=cfg.SPLIT_SEED):
-    """Split train/val tetap (seed sama untuk SEMUA varian V43)."""
-    rng = np.random.default_rng(seed)
-    idx = rng.permutation(len(traces))
-    n_val = max(1, int(len(traces) * val_fraction))
-    val = [traces[i] for i in idx[:n_val]]
-    train = [traces[i] for i in idx[n_val:]]
-    return train, val
+def _fingerprint(folder):
+    """{nama file: sha1 isi} untuk semua *.log di folder (deteksi trace yang sama di dua split)."""
+    out = {}
+    if os.path.isdir(folder):
+        for name in sorted(os.listdir(folder)):
+            if name.endswith(".log"):
+                with open(os.path.join(folder, name), "rb") as f:
+                    out[name] = hashlib.sha1(f.read()).hexdigest()
+    return out
+
+
+def check_disjoint(dirs=None):
+    """Pastikan train / validation / test tidak berbagi trace dengan ISI sama (sha1). Nama sama saja hanya peringatan."""
+    dirs = dirs or {"train": cfg.TRAIN_DIR, "validation": cfg.VAL_DIR, "test": cfg.TEST_DIR}
+    fp = {k: _fingerprint(d) for k, d in dirs.items()}
+    names = list(fp)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            same_name = set(fp[a]) & set(fp[b])
+            same_body = set(fp[a].values()) & set(fp[b].values())
+            if same_body:
+                dup = sorted(n for n, h in fp[a].items() if h in same_body)
+                raise RuntimeError(f"Kebocoran split: {a} dan {b} berbagi {len(same_body)} trace dengan isi sama "
+                                   f"(contoh di {a}: {dup[:3]})")
+            if same_name:
+                print(f"[peringatan] {a} dan {b} memakai {len(same_name)} nama file sama tetapi isi berbeda "
+                      f"(bukan kebocoran; contoh: {sorted(same_name)[:3]})")
+    return {k: len(v) for k, v in fp.items()}
+
+
+def load_split(which):
+    """which: train | validation (alias val) | test -> list (nama, mbps). Folder eksplisit, tanpa split internal."""
+    key = {"train": cfg.TRAIN_DIR, "validation": cfg.VAL_DIR, "val": cfg.VAL_DIR, "test": cfg.TEST_DIR}[which]
+    return load_traces(key)
 
 
 def prepare_trace(raw_mbps, mode, target_mean=None):
