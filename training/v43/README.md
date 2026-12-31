@@ -114,3 +114,8 @@ Dari ablasi G0–G7 (val): G6 (predstall) memangkas stall tanpa mengorbankan QoE
     python training/ModelV43.py eval --combos v43_pure_r1_s42 --traces val --offsets 10 --dump-steps logs/steps_combo_val.csv
     # sapuan K untuk G6/C1: tambah spec, mis. --specs v43_pure_r1_s42@c1:predstall=0.8 v43_pure_r1_s42@c1:predstall=1.25
 Governor default tidak berubah.
+
+## Plot perbandingan
+    python training/plot_compare.py logs/results/test_final_s*_episodes.csv --out plots/test_final --title "TEST set"
+    python training/plot_compare.py logs/results/combo_val_s*_episodes.csv --out plots/combo_val --title "VAL set"
+Menghasilkan `_delta.png` (Δ QoE, stall, switching, bitrate vs G0 per skenario), `_stall_abs.png`, dan `_seeds.png` (trade-off jaringan tinggi vs stress per seed). Butuh `pip install matplotlib`. Opsi: `--specs g0 g3 g6 c1`, `--baseline g0`.
