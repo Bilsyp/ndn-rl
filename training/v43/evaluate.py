@@ -55,7 +55,16 @@ ABLATION_PRESETS = {
     "g5": ("full", {"no_panic": True, "no_clamp": True, "disable": ("buffer", "margin")}),
     "g6": ("full", {"no_panic": True, "no_clamp": True, "disable": _ALL_GATES, "predstall": 1.0}),
     "g7": ("full", None),
+    # --- kombinasi (semua dengan clamp mati kecuali dinyatakan; predstall K=1.0 sebagai basis) ---
+    "c1": ("full", {"no_panic": True, "no_clamp": True, "disable": ("buffer", "trend"),
+                    "margin_load": "actual", "predstall": 1.0}),                         # G6 + G3
+    "c2": ("full", {"no_clamp": True, "disable": _ALL_GATES, "predstall": 1.0}),         # G6 + panic (G1)
+    "c3": ("full", {"no_clamp": True, "disable": ("buffer", "trend"),
+                    "margin_load": "actual", "predstall": 1.0}),                         # G6 + G3 + panic
+    "c4": ("full", {"no_panic": True, "no_clamp": True, "disable": ("trend",),
+                    "margin_load": "actual", "predstall": 1.0}),                         # G6 + G3 + buffer gate (G4)
 }
+COMBO_SPECS = ("g0", "g6", "c1", "c2", "c3", "c4", "g7")
 
 
 def _model_path(run):
@@ -111,7 +120,7 @@ def parse_spec(spec):
     name, _, mode = head.partition("@")
     extra = parse_gov_opts(opt_text) if mode.lower() not in ABLATION_PRESETS or opt_text else None
     preset = ABLATION_PRESETS.get(mode.lower())
-    if preset:                                    # @g0 .. @g7 (+ sufiks opsi menimpa/menambah preset)
+    if preset:                                    # @g0 .. @g7, @c1 .. @c4 (+ sufiks opsi menimpa/menambah preset)
         mode = {"none": "nogov", "panic": "panic", "full": "gov"}[preset[0]]
         opts = dict(preset[1]) if preset[1] else None
         if extra:

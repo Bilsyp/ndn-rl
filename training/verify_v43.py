@@ -229,6 +229,14 @@ def main():
     o6s = parse_spec("v43_pure_r1_s42@g6:skipstartup")[2]
     check("G6 skipstartup: buffer 0 tidak dipaksa 240p; buffer>0 tetap dibatasi",
           gv(o6s, 0.0, 3, 0, 5.0)["executed_idx"] == 3 and gv(o["g6"], 0.0, 3, 0, 5.0)["executed_idx"] == 0)
+    oc = {c: parse_spec(f"v43_pure_r1_s42@{c}")[2] for c in ("c1", "c2", "c3", "c4")}
+    check("C1 = G6 + G3: tanpa panic/clamp, margin aktual + predstall",
+          gv(oc["c1"], 2.0, 3, 0, 50.0)["executed_idx"] <= predstall_ceiling(2.0, 50.0, sd, loads, 1.0)
+          and gv(oc["c1"], 30.0, 3, 0, 0.1)["executed_idx"] == 0 and gv(oc["c1"], 30.0, 3, 0, 50.0)["executed_idx"] == 3)
+    check("C2/C3: panic aktif (buffer rendah -> 240p)", gv(oc["c2"], 2.0, 3, 1, 50.0)["panic"] and gv(oc["c3"], 2.0, 3, 1, 50.0)["panic"])
+    check("C1: panic mati", gv(oc["c1"], 2.0, 3, 1, 50.0)["panic"] is False)
+    check("C4: gerbang buffer ikut aktif (buffer tipis menolak naik walau margin lolos)",
+          gv(oc["c4"], 6.0, 3, 0, 0.5)["executed_idx"] == 0)
     check("fuzz 360 episode: obs di [0,1], tanpa NaN, selalu terminal", bad == 0, f"(pelanggaran {bad})")
     sys.exit(OK)
 

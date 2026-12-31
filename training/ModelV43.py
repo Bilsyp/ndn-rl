@@ -36,6 +36,8 @@ def main():
     e.add_argument("--specs", nargs="*", default=[])
     e.add_argument("--ablation", default=None, metavar="RUN",
                    help="bedah aturan governor: jalankan RUN@g0..g7 (mis. v43_pure_r1_s42); baseline otomatis g0")
+    e.add_argument("--combos", default=None, metavar="RUN",
+                   help="kombinasi governor: RUN@{g0,g6,c1,c2,c3,c4,g7}; baseline otomatis g0")
     e.add_argument("--rebuf-penalty", type=float, default=cfg.REBUF_PENALTY)
     e.add_argument("--out", default=os.path.join(cfg.LOG_ROOT, "results", "eval_v43.csv"))
     e.add_argument("--offsets", type=int, default=1,
@@ -65,8 +67,12 @@ def main():
         if a.ablation:
             a.specs = list(a.specs) + [f"{a.ablation}@g{i}" for i in range(8)]
             a.baseline = a.baseline or f"{a.ablation}@g0"
+        if a.combos:
+            from v43.evaluate import COMBO_SPECS
+            a.specs = list(a.specs) + [f"{a.combos}@{g}" for g in COMBO_SPECS]
+            a.baseline = a.baseline or f"{a.combos}@g0"
         if not a.specs:
-            ap.error("eval butuh --specs atau --ablation")
+            ap.error("eval butuh --specs, --ablation, atau --combos")
         df = evaluate(a.specs, rebuf_penalty=a.rebuf_penalty, out_csv=a.out, steps_csv=a.dump_steps, offsets=a.offsets, trace_set=a.traces,
                       episodes_csv=a.out.replace(".csv", "_episodes.csv"))
         print(df.round(3).to_string(index=False))

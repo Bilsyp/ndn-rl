@@ -100,3 +100,17 @@ V43 tidak lagi memotong validasi dari train. `config.py` menunjuk tiga folder: `
 - `evaluate.py`: default `--traces val` (fase development); test hanya dengan `--traces test` eksplisit, sekali untuk konfirmasi. Output mencetak set trace yang dipakai.
 - `check_disjoint()` dijalankan di training dan eval: gagal bila ada trace dengan isi sama (sha1) di dua split; nama file sama dengan isi berbeda hanya peringatan.
 - Model lama (V43 dengan validasi internal 15% dari train lama di `mahimahi_traces/`) tidak sebanding; latih ulang.
+
+## Kombinasi governor (`--combos`)
+Dari ablasi G0–G7 (val): G6 (predstall) memangkas stall tanpa mengorbankan QoE, G3 (margin aktual) menekan switching, G7 (governor asli) menurunkan QoE di jaringan >= 2.5 Mbps. Kombinasi yang diuji (clamp mati, predstall K=1.0):
+
+| preset | isi |
+|---|---|
+| `@c1` | G6 + G3 (predstall + margin aktual) |
+| `@c2` | G6 + panic |
+| `@c3` | G6 + G3 + panic |
+| `@c4` | G6 + G3 + gerbang buffer |
+
+    python training/ModelV43.py eval --combos v43_pure_r1_s42 --traces val --offsets 10 --dump-steps logs/steps_combo_val.csv
+    # sapuan K untuk G6/C1: tambah spec, mis. --specs v43_pure_r1_s42@c1:predstall=0.8 v43_pure_r1_s42@c1:predstall=1.25
+Governor default tidak berubah.
