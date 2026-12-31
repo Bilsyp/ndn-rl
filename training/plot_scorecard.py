@@ -39,11 +39,14 @@ ROWS = [  # (kode, nama awam, penjelasan singkat, kelompok)
 ]
 
 
-def load(files):
+def load(files, exclude=()):
+    """Gabungkan banyak file ringkasan (boleh beda seed / tumpang tindih): satu baris per (seed, konfigurasi, skenario)."""
     d = pd.concat([pd.read_csv(f) for f in files], ignore_index=True)
-    d["g"] = d["spec"].str.extract(r"@(.+)$")
+    m = d["spec"].str.extract(r"_s(\d+)@(.+)$")
+    d["seed"], d["g"] = m[0].astype(int), m[1]
     d["scenario"] = d["scenario"].astype(str)
-    return d.drop_duplicates(["g", "scenario"])
+    d = d.drop_duplicates(["seed", "g", "scenario"])
+    return d[~d.seed.isin(set(exclude))]
 
 
 def main():
@@ -52,12 +55,23 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--title", default="Papan skor semua pengaman")
     ap.add_argument("--tested-on-test", nargs="*", default=["g0", "g3", "g6", "c1"])
+    ap.add_argument("--exclude-seeds", type=int, nargs="*", default=[], help="seed yang dikecualikan (mis. 43 yang degeneratif)")
     a = ap.parse_args()
-    d = load(a.summaries)
+    d = load(a.summaries, a.exclude_seeds)
     rows = [r for r in ROWS if r[0] in set(d.g)]
+    # bandingkan HANYA pada seed yang punya SEMUA konfigurasi (supaya tiap baris vs G0 memakai model yang sama)
+    common = set.intersection(*[set(d[d.g == r[0]].seed) for r in rows])
+    if not common:
+        raise SystemExit("Tidak ada seed yang punya semua konfigurasi; jalankan eval lengkap per seed.")
+    dropped = sorted(set(d.seed) - common)
+    d = d[d.seed.isin(common)]
+    if dropped:
+        print(f"[peringatan] seed {dropped} dilewati: tidak punya semua konfigurasi. Dipakai: {sorted(common)}")
+    seeds = sorted(common)
 
-    def val(g, scs, col):
-        return d[(d.g == g) & (d.scenario.isin(scs))][col].mean()
+    def val(g, scs, col):      # rata-rata skenario per seed, lalu rata-rata antar seed
+        x = d[(d.g == g) & (d.scenario.isin(scs))]
+        return x.groupby("seed")[col].mean().mean()
 
     n_r, n_c = len(rows), len(GROUPS) * len(METRICS)
     fig = plt.figure(figsize=(17, 9.6), facecolor="white")
@@ -113,8 +127,13 @@ def main():
                           for g in dict.fromkeys(r[3] for r in rows)}.items():
         ymid = 0.10 + 0.70 * (1 - ((ya + yb + 1) / 2) / n_r)
         fig.text(0.012, ymid, grp, rotation=90, ha="center", va="center", fontsize=11, color="#777", fontweight="bold")
-    foot = ("Catatan: angka di papan ini dari SATU model AI (seed 42) pada data validasi, 4 rekaman jaringan, jadi bersifat arah, "
-            "bukan kepastian. Hanya Tanpa aturan, G3, G6, dan C1 yang sudah diuji di data test dengan 6 model; konfigurasi lain "
+    n = len(seeds)
+    per = {g: d[d.g == g].seed.nunique() for g, *_ in rows}
+    partial = [g for g, k in per.items() if k < n]
+    src = (f"SATU model AI (seed {seeds[0]})" if n == 1 else f"rata-rata {n} model AI (seed {', '.join(map(str, seeds))})")
+    foot = (f"Catatan: angka di papan ini dari {src} pada data validasi, 4 rekaman jaringan, jadi bersifat arah, "
+            "bukan kepastian. " + (f"Konfigurasi {', '.join(x.upper() for x in partial)} tidak tersedia di semua seed. " if partial else "")
+            + "Hanya Tanpa aturan, G3, G6, dan C1 yang sudah diuji di data test dengan 6 model; konfigurasi lain "
             "belum diuji di sana. Perbedaan kecil (warna pucat) bisa hanya derau.")
     import textwrap
     fig.text(0.5, 0.04, "\n".join(textwrap.wrap(foot, 190)), ha="center", va="center", fontsize=9, color="#555")
