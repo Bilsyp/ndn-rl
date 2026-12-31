@@ -235,8 +235,11 @@ def main():
           and gv(oc["c1"], 30.0, 3, 0, 0.1)["executed_idx"] == 0 and gv(oc["c1"], 30.0, 3, 0, 50.0)["executed_idx"] == 3)
     check("C2/C3: panic aktif (buffer rendah -> 240p)", gv(oc["c2"], 2.0, 3, 1, 50.0)["panic"] and gv(oc["c3"], 2.0, 3, 1, 50.0)["panic"])
     check("C1: panic mati", gv(oc["c1"], 2.0, 3, 1, 50.0)["panic"] is False)
-    check("C4: gerbang buffer ikut aktif (buffer tipis menolak naik walau margin lolos)",
-          gv(oc["c4"], 6.0, 3, 0, 0.5)["executed_idx"] == 0)
+    r1c, r4c = gv(oc["c1"], 5.5, 2, 0, 6.0), gv(oc["c4"], 5.5, 2, 0, 6.0)
+    check("C4 mengisolasi gerbang buffer: C1 mengizinkan naik (margin & predstall lolos), C4 menolak HANYA karena buffer",
+          r1c["executed_idx"] == 2 and r4c["executed_idx"] == 0 and r4c["violated"]["buffer"]
+          and not r4c["violated"]["margin"] and not r4c["violated"]["trend"],
+          f"(c1={r1c['executed_idx']} c4={r4c['executed_idx']} {r4c['violated']})")
     check("fuzz 360 episode: obs di [0,1], tanpa NaN, selalu terminal", bad == 0, f"(pelanggaran {bad})")
     sys.exit(OK)
 
