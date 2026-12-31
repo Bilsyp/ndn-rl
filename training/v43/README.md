@@ -123,3 +123,7 @@ Menghasilkan `_delta.png` (Δ QoE, stall, switching, bitrate vs G0 per skenario)
 ## Infografis untuk orang awam
     python training/plot_simple.py logs/results/test_final_s*_episodes.csv --out plots/ringkasan_test --title "Hasil uji akhir" --exclude-seeds 43
 Satu gambar: kartu penjelasan aturan + tiga panel angka absolut (detik macet, kualitas gambar, seberapa sering kualitas loncat) untuk jaringan bagus / sedang / buruk.
+
+## Papan skor semua konfigurasi (awam)
+    python training/plot_scorecard.py logs/results/ablation_val.csv logs/results/combo_val.csv --out plots/papan_skor_val --tested-on-test g0 g3 g6 c1
+Satu tabel berwarna G0-G7 dan c1-c4 x (jaringan bagus/sedang/buruk) x (macet, tajam, loncat). Input = file ringkasan (bukan episodes). Konfigurasi yang belum punya data test ditandai "hanya data val".
