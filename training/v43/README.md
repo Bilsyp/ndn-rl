@@ -119,3 +119,7 @@ Governor default tidak berubah.
     python training/plot_compare.py logs/results/test_final_s*_episodes.csv --out plots/test_final --title "TEST set"
     python training/plot_compare.py logs/results/combo_val_s*_episodes.csv --out plots/combo_val --title "VAL set"
 Menghasilkan `_delta.png` (Δ QoE, stall, switching, bitrate vs G0 per skenario), `_stall_abs.png`, dan `_seeds.png` (trade-off jaringan tinggi vs stress per seed). Butuh `pip install matplotlib`. Opsi: `--specs g0 g3 g6 c1`, `--baseline g0`.
+
+## Infografis untuk orang awam
+    python training/plot_simple.py logs/results/test_final_s*_episodes.csv --out plots/ringkasan_test --title "Hasil uji akhir" --exclude-seeds 43
+Satu gambar: kartu penjelasan aturan + tiga panel angka absolut (detik macet, kualitas gambar, seberapa sering kualitas loncat) untuk jaringan bagus / sedang / buruk.
