@@ -16,7 +16,11 @@ ndn-rl/
 │   ├── ModelV41b.py          # gate margin dilonggarkan
 │   ├── ModelV41c.py          # margin ikut buffer, turun bertahap
 │   ├── ModelV42.py           # harness ablation di atas V41c + export ONNX  ← yang di-deploy
-│   └── ModelV42b.py          # V42 dilatih di level trace native
+│   ├── ModelV42b.py          # V42 dilatih di level trace native
+│   ├── ModelV43.py           # entrypoint V43 (logika di training/v43/, lihat README di sana)
+│   ├── verify_v43.py         # verifikasi aset video + environment V43 (tanpa trace)
+│   └── v43/
+├── assets/                   # playlist.mpd, segment_sizes.json, segment_durations.json (dipakai V43)
 ├── models/
 │   └── v42/
 │       ├── deploy/           # <model>.onnx + <model>_contract.json  ← dibaca server
@@ -72,6 +76,7 @@ python training/ModelV42.py all --variants gov pure --seeds 42 43 44
 Trace yang dibutuhkan:
 
 - `traces_folder/mahimahi_traces/{train_traces,test_traces}` (V40–V42)
+- `traces_folder/split_traces/{train_traces,validation_traces,test_traces}` + `split_manifest.json` (V43, split eksplisit, tanpa validation split internal)
 - `traces_folder/scaled_traces/{train_traces,test_traces}` (V42b)
 
 Contoh perintah lain ada di docstring bagian atas tiap file.
