@@ -58,7 +58,7 @@ def main():
     ap.add_argument("--data-set", choices=["val", "test"], default="val", help="set data asal file input (untuk teks di gambar)")
     ap.add_argument("--descriptive", action="store_true",
                     help="tandai sebagai laporan DESKRIPTIF (bukan dasar pemilihan); dipakai untuk ablasi lengkap di test")
-    ap.add_argument("--locked", nargs="*", default=["g0", "g6", "c1"],
+    ap.add_argument("--locked", nargs="*", default=["g0", "g3", "g6", "c1"],
                     help="konfigurasi yang sudah dikunci sebelum test (ditandai beda dari tambahan deskriptif)")
     ap.add_argument("--exclude-seeds", type=int, nargs="*", default=[], help="seed yang dikecualikan (mis. 43 yang degeneratif)")
     a = ap.parse_args()
@@ -132,8 +132,8 @@ def main():
     fig.text(0.5, 0.923, "Video ±4 menit di tiga kondisi internet. Hijau = lebih baik dari 'Tanpa aturan', merah = lebih buruk; "
              "makin pekat makin besar bedanya (selisih kecil sengaja dibuat pucat).", ha="center", va="center", fontsize=11, color="#444")
     if a.descriptive:
-        fig.text(0.5, 0.893, "UJI TEST · DESKRIPTIF, BUKAN DASAR PEMILIHAN", ha="center", va="center", fontsize=12.5,
-                 fontweight="bold", color="#B26A00")
+        fig.text(0.02, 0.865, "UJI TEST · DESKRIPTIF\nBUKAN DASAR PEMILIHAN", ha="left", va="center", fontsize=12.5,
+                 fontweight="bold", color="#B26A00", linespacing=1.4)
     fig.text(0.895, 0.865, "Status data", ha="left", va="center", fontsize=11, fontweight="bold")
     # keterangan kelompok kiri
     for grp, (ya, yb) in {g: (min(i for i, r in enumerate(rows) if r[3] == g), max(i for i, r in enumerate(rows) if r[3] == g))
