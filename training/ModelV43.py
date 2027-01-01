@@ -32,6 +32,10 @@ def main():
     t.add_argument("--veto-penalty", action="store_true", help="veto penalty juga di R1/R2 (R0 selalu)")
     t.add_argument("--force", action="store_true")
 
+    x = sub.add_parser("export-governor", help="tulis kontrak governor final (g6/g3/c1) + vektor uji untuk port client")
+    x.add_argument("--out", default=os.path.join(cfg.REPO_ROOT, "assets", "governor_v43_final.json"))
+    x.add_argument("--n-vectors", type=int, default=200, help="vektor uji per governor")
+
     e = sub.add_parser("eval")
     e.add_argument("--specs", nargs="*", default=[])
     e.add_argument("--ablation", default=None, metavar="RUN",
@@ -53,6 +57,11 @@ def main():
                                       "stall, veto/clamp/panic, estimasi) ke CSV ini")
 
     a = ap.parse_args()
+    if a.cmd == "export-governor":
+        from v43.governor_contract import export
+        c = export(a.out, n_vectors=a.n_vectors)
+        print(f"Kontrak governor final -> {a.out} ({len(c['vectors'])} vektor, governor: {', '.join(c['governors'])})")
+        return
     if a.cmd == "train":
         from v43.train import train_one
         for variant in a.variants:

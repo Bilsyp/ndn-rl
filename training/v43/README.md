@@ -127,3 +127,10 @@ Satu gambar: kartu penjelasan aturan + tiga panel angka absolut (detik macet, ku
 ## Papan skor semua konfigurasi (awam)
     python training/plot_scorecard.py logs/results/ablation_val.csv logs/results/combo_val.csv --out plots/papan_skor_val --tested-on-test g0 g3 g6 c1
 Satu tabel berwarna G0-G7 dan c1-c4 x (jaringan bagus/sedang/buruk) x (macet, tajam, loncat). Input = file ringkasan (bukan episodes). Konfigurasi yang belum punya data test ditandai "hanya data val".
+
+## Governor final: G6, G3, C1
+`FINAL_GOVERNORS` di `governor.py` adalah sumber tunggal (preset `@g3/@g6/@c1`, kontrak JSON, dan port client). Tanpa panic, tanpa clamp 1-step, tanpa gerbang buffer/trend.
+- **G6** prediksi macet (default aman): `executed = min(target, plafon_predstall)`.
+- **G3** margin beban segmen nyata (pembanding).
+- **C1** G3 lalu dibatasi G6 (kandidat jaringan buruk).
+Kontrak + 600 vektor uji untuk port JS: `python training/ModelV43.py export-governor` -> `assets/governor_v43_final.json`. `verify_v43.py` mengunci bahwa implementasi referensi sederhana di `governor_contract.py` sama dengan governor Python pada semua vektor. Governor default V42 tidak berubah.

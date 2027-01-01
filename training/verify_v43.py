@@ -240,6 +240,20 @@ def main():
           r1c["executed_idx"] == 2 and r4c["executed_idx"] == 0 and r4c["violated"]["buffer"]
           and not r4c["violated"]["margin"] and not r4c["violated"]["trend"],
           f"(c1={r1c['executed_idx']} c4={r4c['executed_idx']} {r4c['violated']})")
+    # --- governor final (g6/g3/c1): sumber tunggal + kontrak + vektor uji ---
+    from v43.governor import FINAL_GOVERNORS, final_opts             # noqa: E402
+    from v43.governor_contract import build_contract, reference_decide  # noqa: E402
+    check("preset @g3/@g6/@c1 = FINAL_GOVERNORS (sumber tunggal)",
+          all(parse_spec(f"v43_pure_r1_s42@{n}")[2] == dict(FINAL_GOVERNORS[n]["opts"]) for n in FINAL_GOVERNORS))
+    ctr = build_contract(n_vectors=150, seed=11)
+    mism = [v for v in ctr["vectors"] if reference_decide(v["governor"], v) != v["expected"]["executed_idx"]]
+    check("kontrak: implementasi referensi sederhana == governor Python pada semua vektor", not mism, f"({len(mism)} beda dari {len(ctr['vectors'])})")
+    per = {g: [v["expected"]["executed_idx"] != v["target_idx"] for v in ctr["vectors"] if v["governor"] == g] for g in FINAL_GOVERNORS}
+    check("kontrak: vektor mencakup kasus campur tangan dan tanpa campur tangan",
+          all(0 < sum(x) < len(x) for x in per.values()), str({g: f"{sum(x)}/{len(x)}" for g, x in per.items()}))
+    check("kontrak: tanpa panic/clamp/gerbang buffer-trend pada ketiganya",
+          all(final_opts(n).get("no_panic") and final_opts(n).get("no_clamp") and set(final_opts(n)["disable"]) >= {"buffer", "trend"}
+              for n in FINAL_GOVERNORS))
     check("fuzz 360 episode: obs di [0,1], tanpa NaN, selalu terminal", bad == 0, f"(pelanggaran {bad})")
     sys.exit(OK)
 

@@ -35,6 +35,7 @@ from . import config as cfg
 from .environment import AbrEnvV43
 from .heuristics import HEURISTIC_POLICIES
 from .media_assets import MediaAssets
+from .governor import FINAL_GOVERNORS
 from .network import check_disjoint, load_split, load_traces, prepare_trace
 from .reward import qoe_linear
 
@@ -50,14 +51,13 @@ ABLATION_PRESETS = {
     "g2": ("full", {"no_panic": True, "disable": _ALL_GATES}),
     "g2a": ("full", {"no_panic": True, "no_clamp_down": True, "disable": _ALL_GATES}),   # hanya clamp naik
     "g2b": ("full", {"no_panic": True, "no_clamp_up": True, "disable": _ALL_GATES}),     # hanya clamp turun
-    "g3": ("full", {"no_panic": True, "no_clamp": True, "disable": ("buffer", "trend"), "margin_load": "actual"}),
+    "g3": ("full", dict(FINAL_GOVERNORS["g3"]["opts"])),
     "g4": ("full", {"no_panic": True, "no_clamp": True, "disable": ("margin", "trend")}),
     "g5": ("full", {"no_panic": True, "no_clamp": True, "disable": ("buffer", "margin")}),
-    "g6": ("full", {"no_panic": True, "no_clamp": True, "disable": _ALL_GATES, "predstall": 1.0}),
+    "g6": ("full", dict(FINAL_GOVERNORS["g6"]["opts"])),
     "g7": ("full", None),
     # --- kombinasi (semua dengan clamp mati kecuali dinyatakan; predstall K=1.0 sebagai basis) ---
-    "c1": ("full", {"no_panic": True, "no_clamp": True, "disable": ("buffer", "trend"),
-                    "margin_load": "actual", "predstall": 1.0}),                         # G6 + G3
+    "c1": ("full", dict(FINAL_GOVERNORS["c1"]["opts"])),                              # G6 + G3
     "c2": ("full", {"no_clamp": True, "disable": _ALL_GATES, "predstall": 1.0}),         # G6 + panic (G1)
     "c3": ("full", {"no_clamp": True, "disable": ("buffer", "trend"),
                     "margin_load": "actual", "predstall": 1.0}),                         # G6 + G3 + panic

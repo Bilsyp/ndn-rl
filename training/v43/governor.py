@@ -32,6 +32,25 @@ GOV_OPTION_KEYS = {"disable", "margin_load", "buffer_load", "hold_check", "coold
                    "no_panic", "no_clamp", "no_clamp_up", "no_clamp_down", "predstall", "predstall_skip0"}
 
 
+# Governor FINAL yang dipilih dari ablasi (val, 6 seed; test deskriptif mengonfirmasi arah). Sumber tunggal untuk preset
+# evaluasi (@g3/@g6/@c1), kontrak JSON, dan port client. Semua: tanpa panic dan tanpa clamp 1-step (model pure sudah
+# konservatif); hanya aturan yang tercantum yang aktif. Governor default V42 (apply_gov_mode "full" tanpa opsi) TIDAK berubah.
+FINAL_GOVERNORS = {
+    "g6": {"title": "Prediksi macet", "role": "default aman",
+           "opts": {"no_panic": True, "no_clamp": True, "disable": ("buffer", "margin", "trend"), "predstall": 1.0}},
+    "g3": {"title": "Cek kecepatan (margin beban segmen nyata)", "role": "pembanding",
+           "opts": {"no_panic": True, "no_clamp": True, "disable": ("buffer", "trend"), "margin_load": "actual"}},
+    "c1": {"title": "Gabungan G6 + G3", "role": "kandidat jaringan buruk",
+           "opts": {"no_panic": True, "no_clamp": True, "disable": ("buffer", "trend"), "margin_load": "actual",
+                    "predstall": 1.0}},
+}
+
+
+def final_opts(name):
+    """Salinan opsi governor final `name` (g6 | g3 | c1) untuk apply_gov_mode('full', ..., opts=...)."""
+    return dict(FINAL_GOVERNORS[name]["opts"])
+
+
 def _governor_core(ladder, seg_duration, buffer_s, target_idx, current_idx, est_mbps, volatility, trend,
                    opts=None, loads=None, state=None):
     """
