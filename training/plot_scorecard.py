@@ -55,6 +55,11 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--title", default="Papan skor semua pengaman")
     ap.add_argument("--tested-on-test", nargs="*", default=["g0", "g3", "g6", "c1"])
+    ap.add_argument("--data-set", choices=["val", "test"], default="val", help="set data asal file input (untuk teks di gambar)")
+    ap.add_argument("--descriptive", action="store_true",
+                    help="tandai sebagai laporan DESKRIPTIF (bukan dasar pemilihan); dipakai untuk ablasi lengkap di test")
+    ap.add_argument("--locked", nargs="*", default=["g0", "g6", "c1"],
+                    help="konfigurasi yang sudah dikunci sebelum test (ditandai beda dari tambahan deskriptif)")
     ap.add_argument("--exclude-seeds", type=int, nargs="*", default=[], help="seed yang dikecualikan (mis. 43 yang degeneratif)")
     a = ap.parse_args()
     d = load(a.summaries, a.exclude_seeds)
@@ -108,9 +113,14 @@ def main():
         yy = 0.10 + 0.70 * (1 - (ri + 0.5) / n_r)
         fig.text(0.275, yy + 0.008, name, ha="right", va="center", fontsize=11.5, fontweight="bold")
         fig.text(0.275, yy - 0.014, expl, ha="right", va="center", fontsize=8.3, color="#555")
-        tested = g in a.tested_on_test
-        fig.text(0.895, yy, "sudah diuji di test" if tested else "hanya data val", ha="left", va="center", fontsize=9.5,
-                 color="#1B5E20" if tested else "#999", fontweight="bold" if tested else "normal")
+        if a.descriptive:
+            locked = g in a.locked
+            fig.text(0.895, yy, "dikunci sebelum test" if locked else "tambahan, deskriptif", ha="left", va="center",
+                     fontsize=9.5, color="#1B5E20" if locked else "#B26A00", fontweight="bold" if locked else "normal")
+        else:
+            tested = g in a.tested_on_test
+            fig.text(0.895, yy, "sudah diuji di test" if tested else "hanya data val", ha="left", va="center", fontsize=9.5,
+                     color="#1B5E20" if tested else "#999", fontweight="bold" if tested else "normal")
     # pemisah kelompok
     prev = None
     for ri, r in enumerate(rows):
@@ -121,6 +131,9 @@ def main():
     fig.text(0.5, 0.955, a.title, ha="center", va="center", fontsize=21, fontweight="bold")
     fig.text(0.5, 0.923, "Video ±4 menit di tiga kondisi internet. Hijau = lebih baik dari 'Tanpa aturan', merah = lebih buruk; "
              "makin pekat makin besar bedanya (selisih kecil sengaja dibuat pucat).", ha="center", va="center", fontsize=11, color="#444")
+    if a.descriptive:
+        fig.text(0.5, 0.893, "UJI TEST · DESKRIPTIF, BUKAN DASAR PEMILIHAN", ha="center", va="center", fontsize=12.5,
+                 fontweight="bold", color="#B26A00")
     fig.text(0.895, 0.865, "Status data", ha="left", va="center", fontsize=11, fontweight="bold")
     # keterangan kelompok kiri
     for grp, (ya, yb) in {g: (min(i for i, r in enumerate(rows) if r[3] == g), max(i for i, r in enumerate(rows) if r[3] == g))
@@ -131,7 +144,13 @@ def main():
     per = {g: d[d.g == g].seed.nunique() for g, *_ in rows}
     partial = [g for g, k in per.items() if k < n]
     src = (f"SATU model AI (seed {seeds[0]})" if n == 1 else f"rata-rata {n} model AI (seed {', '.join(map(str, seeds))})")
-    foot = (f"Catatan: angka di papan ini dari {src} pada data validasi, 4 rekaman jaringan, jadi bersifat arah, "
+    dname, ntr = ("data test", 8) if a.data_set == "test" else ("data validasi", 4)
+    if a.descriptive:
+        foot = (f"LAPORAN DESKRIPTIF: angka dari {src} pada {dname}, {ntr} rekaman jaringan. Hanya menjelaskan apa yang dilakukan tiap "
+                "aturan; TIDAK dipakai untuk memilih atau mengubah kandidat. Pilihan (G6 default, C1 untuk jaringan buruk) sudah "
+                "dikunci dari data validasi sebelum test dibuka. Selisih kecil (warna pucat) bisa hanya derau.")
+    else:
+      foot = (f"Catatan: angka di papan ini dari {src} pada {dname}, {ntr} rekaman jaringan, jadi bersifat arah, "
             "bukan kepastian. " + (f"Konfigurasi {', '.join(x.upper() for x in partial)} tidak tersedia di semua seed. " if partial else "")
             + "Hanya Tanpa aturan, G3, G6, dan C1 yang sudah diuji di data test dengan 6 model; konfigurasi lain "
             "belum diuji di sana. Perbedaan kecil (warna pucat) bisa hanya derau.")
