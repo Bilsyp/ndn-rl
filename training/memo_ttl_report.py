@@ -157,8 +157,9 @@ def age_plot(age, path, title):
     plt.close(fig)
 
 
-def scoreboard(ps, nb, path, title, ttls=(5, 10, 20, 30, 60, np.inf)):
+def scoreboard(ps, nb, path, title, ttls=None):
     fin = ps[ps.grace_s.isna() & (ps.scope == "episode")].groupby("ttl_s").mean(numeric_only=True)
+    ttls = ttls or [t for t in fin.index if t >= 5]                 # TTL < 5 dtk praktis tanpa hit; tidak ditampilkan
     cols = [("Inferensi\nterhemat", "inference_reduction", "{:.0%}", +1, 0.03), ("Aksi sama\ndg PPO segar", "post_agree", "{:.0%}", +1, 0.01),
             ("Macet Δ\nBAGUS (dtk)", "d_stall_bagus", "{:+.2f}", -1, 0.02), ("Macet Δ\nSEDANG (dtk)", "d_stall_sedang", "{:+.2f}", -1, 0.02),
             ("Macet Δ\nBURUK (dtk)", "d_stall_buruk", "{:+.2f}", -1, 0.05), ("Loncat Δ\n(kali)", "d_switch_semua", "{:+.2f}", -1, 0.1),
