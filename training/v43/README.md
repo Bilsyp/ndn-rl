@@ -134,3 +134,64 @@ Satu tabel berwarna G0-G7 dan c1-c4 x (jaringan bagus/sedang/buruk) x (macet, ta
 - **G3** margin beban segmen nyata (pembanding).
 - **C1** G3 lalu dibatasi G6 (kandidat jaringan buruk).
 Kontrak + 600 vektor uji untuk port JS: `python training/ModelV43.py export-governor` -> `assets/governor_v43_final.json`. `verify_v43.py` mengunci bahwa implementasi referensi sederhana di `governor_contract.py` sama dengan governor Python pada semua vektor. Governor default V42 tidak berubah.
+
+## Memoization & kalibrasi state quantization (`memo.py`, `memo_eval.py`)
+
+Meniru jalur reuse client (`abr-ndnv6.js`) + bridge di simulator: state → bucket → HIT (pakai aksi cache, tanpa inferensi) /
+MISS (PPO jalan, hasil disimpan, penulis pertama menang) / BYPASS (governor panic, memo tidak disentuh). Model PPO dan
+governor TIDAK diubah; yang diuji hanya nilai kuantisasi (batas buffer & throughput). Jumlah state dikunci 64 agar yang
+terukur adalah *posisi* batas, bukan kapasitas state space.
+
+Q0 = nilai client sekarang (buffer 5.1/15/25, tp 1.2/2.3/3.8). Perbandingan batas direplikasi persis (`buffer <=`, `tp <`);
+`assets/memo_q0_bucket_vectors.json` adalah 564 vektor keluaran `bucketOf()` asli (dijalankan di node), dicek oleh
+`training/test_memo.py`.
+
+```bash
+# 1) TRAIN: beban segmen nyata, distribusi state, kandidat QL (tp di antara beban aktual) & QD (kemurnian aksi tertinggi)
+python training/ModelV43.py memo-analyze --run v43_pure_r1_s42@g6
+# 2) VAL: tiap kuantisasi vs tanpa memo di episode yang sama (paired)
+python training/ModelV43.py memo-eval --run v43_pure_r1_s42@g6 --quants q0 q1 q2 q3 @logs/rl_logs_v43/results/quant_candidates.json --offsets 10
+python training/ModelV43.py memo-eval --run v43_pure_r1_s42@g6 --scope episode --quants q0 q1 q2 q3   # batas bawah CHR (1 klien)
+# 3) bekukan satu konfigurasi, 4) TEST sekali (maks 2 kuantisasi; sweep ditolak kecuali --allow-test-sweep)
+python training/ModelV43.py memo-eval --run v43_pure_r1_s42@g6 --quants q0 <pilihan> --traces test
+python -m pytest training/test_memo.py -q
+```
+
+Metrik: `chr` (HIT/keputusan), `inference_saved` (HIT/semua langkah), `raw_agree` (aksi cache = aksi segar),
+`post_gov_agree` (aksi ter-eksekusi setelah governor sama), `unsafe_up` (aksi cache lebih tinggi dari aksi segar setelah
+governor = risiko stall), plus selisih berpasangan QoE/stall/bitrate/switch vs `+nomemo`.
+
+Batasan tahap 1 (jangan dibaca berlebihan): cache tanpa eviction & tanpa kedaluwarsa (`--ttl-s`, `--capacity` untuk tahap 4);
+`shared` = optimistis dan bergantung urutan episode, `episode` = pesimistis; satu PPO seed; latensi NDN/bridge tidak
+disimulasikan; QoE memo yang naik tidak otomatis berarti memo "bagus" (cache beku bisa bertindak sebagai peredam switching).
+Karena trace test sudah dilihat untuk governor, klaim final yang independen butuh holdout trace tambahan.
+
+### Temporal Validity (TTL) — `memo_cache.py`, subcommand `memo-ttl`
+
+Satu variabel baru: umur cache keputusan. Env, reward, dan PPO tidak berubah; `TemporalCache` dipanggil dari evaluator.
+Status lookup: `fresh` (umur < TTL, HIT, inferensi terhemat) | `stale` (lewat TTL tapi masih dalam `grace`) | `expired` (MISS, ditimpa) |
+`cold` (belum pernah ada). Tiga mekanisme: *strict freshness* (tanpa grace: expired = inferensi ulang + refresh), *stale allowed*
+(`:serve`, stale dipakai apa adanya: tanpa inferensi dan tanpa refresh, entri menua sampai ttl+grace) dan *stale-while-revalidate*
+(`:revalidate`, default: stale dipakai, inferensi tetap jalan dan menimpa entri; hemat latensi, bukan inferensi).
+Catatan: `serve` dengan grace `inf` identik dengan TTL tak terbatas; pakai grace hingga (mis. `shared:10:50:serve`).
+Episode dihitung sampai playback habis (sisa buffer setelah segmen terakhir ikut), jadi `--arrival-gap-s` = jarak sejak playback selesai.
+`inference_saved`/`inference_reduction` adalah PERKIRAAN deployment: simulator tetap memanggil PPO tiap step (perlu aksi segar untuk
+agreement); yang dihitung adalah panggilan yang TIDAK diperlukan (`policy_calls` = miss + expired + stale yang direvalidasi).
+Clock simulasi berjalan terus antar-episode (umur = waktu simulasi nyata, termasuk idle buffer penuh) + `--arrival-gap-s`
+(jeda sampai klien berikutnya di cache shared). Scope `episode` mengosongkan cache dan clock tiap episode.
+
+```bash
+# tabel eksperimen: episode/shared unlimited, TTL 5/10/30 (episode & shared), shared TTL 10 + stale reuse
+python training/ModelV43.py memo-ttl --run v43_pure_r1_s42@g6 --traces val --offsets 10 \
+  --out logs/rl_logs_v43/results/memo_ablation/memo_ttl_s42_gap0.csv
+# pencarian TTL: tambah 5 10 20 30 60 120 untuk kedua scope; sapu jeda kedatangan (0 = optimistis)
+python training/ModelV43.py memo-ttl --run v43_pure_r1_s42@g6 --configs --sweep 5 10 20 30 60 120 --arrival-gap-s 60
+# konfigurasi bebas: scope:ttl[:grace]  (inf = tanpa batas)
+python training/ModelV43.py memo-ttl --run v43_pure_r1_s42@g6 --configs shared:20 shared:10:30 episode:inf
+```
+
+Metrik baru (per spec): `chr` (hit fresh), `stale_ratio`, `expired_rate`, `cold_miss_rate`, `decision_age_s` (umur rata-rata
+aksi cache yang dieksekusi), dan tabel agreement/unsafe_up per bucket umur (0-5, 5-10, 10-30, 30-60, >60 dtk).
+Keterbatasan: klien disimulasikan BERURUTAN, bukan bersamaan; CHR shared di sini bergantung `--arrival-gap-s` dan bukan
+estimasi trafik nyata (itu butuh simulasi klien konkuren). Interval keputusan ~ durasi segmen (4.8-5.0 dtk) saat buffer penuh, jadi
+TTL <= 5 dtk praktis hanya bisa HIT di fase startup atau dari klien lain.

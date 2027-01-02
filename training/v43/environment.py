@@ -9,6 +9,7 @@ Beda dari V42:
   * Dua mode trace: "scaled" (rescale rata-rata, seperti V42) dan "native" (apa adanya).
 Observation (6 fitur), estimator, link, dan governor identik V42.
 """
+import copy
 from collections import deque
 
 import gymnasium as gym
@@ -86,6 +87,25 @@ class AbrEnvV43(gym.Env):
         self.tp_history.append(seg_tp)
         return dt, seg_tp
 
+    def _loads(self, seg, seg_dur):
+        """Beban aktual (Mbps) tiap level untuk segmen `seg`; None bila tak ada yang memerlukannya."""
+        need = self.log_shadow or (self.gov_opts and (
+            self.gov_opts.get("margin_load") == "actual" or self.gov_opts.get("buffer_load") == "actual"
+            or self.gov_opts.get("predstall") is not None))
+        if not need:
+            return None
+        return np.array([self.assets.segment_megabits(a, seg) / seg_dur for a in range(cfg.NUM_ACTIONS)])
+
+    def preview_governor(self, action):
+        """Hasil governor untuk usulan `action` pada state SEKARANG, tanpa mengubah environment
+        (state cooldown/hyst disalin). Dipakai evaluasi memoization untuk membandingkan aksi cache vs aksi segar."""
+        target_idx = int(np.clip(np.asarray(action).item(), 0, cfg.NUM_ACTIONS - 1))
+        seg_dur = self.assets.duration(self.segment)
+        state = copy.deepcopy(self.gov_state)
+        return apply_gov_mode(self.gov_mode, self.ladder, seg_dur, self.buffer, target_idx, self.last_idx,
+                              self._est_mbps(), self.bw.volatility(), compute_trend(self.tp_history),
+                              self.gov_opts, self._loads(self.segment, seg_dur), state)
+
     # ---- gym API --------------------------------------------------------------
     def reset(self, seed=None, options=None):
         super().reset(seed=seed)
@@ -145,12 +165,7 @@ class AbrEnvV43(gym.Env):
         vol = self.bw.volatility()
         trend = compute_trend(self.tp_history)
 
-        loads = None
-        need_loads = self.log_shadow or (self.gov_opts and (
-            self.gov_opts.get("margin_load") == "actual" or self.gov_opts.get("buffer_load") == "actual"
-            or self.gov_opts.get("predstall") is not None))
-        if need_loads:
-            loads = np.array([self.assets.segment_megabits(a, seg) / seg_dur for a in range(cfg.NUM_ACTIONS)])
+        loads = self._loads(seg, seg_dur)
         g = apply_gov_mode(self.gov_mode, self.ladder, seg_dur, buffer, target_idx, prev_idx,
                            est_mbps, vol, trend, self.gov_opts, loads, self.gov_state)
         exec_idx = g["executed_idx"]
