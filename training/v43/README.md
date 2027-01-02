@@ -134,3 +134,34 @@ Satu tabel berwarna G0-G7 dan c1-c4 x (jaringan bagus/sedang/buruk) x (macet, ta
 - **G3** margin beban segmen nyata (pembanding).
 - **C1** G3 lalu dibatasi G6 (kandidat jaringan buruk).
 Kontrak + 600 vektor uji untuk port JS: `python training/ModelV43.py export-governor` -> `assets/governor_v43_final.json`. `verify_v43.py` mengunci bahwa implementasi referensi sederhana di `governor_contract.py` sama dengan governor Python pada semua vektor. Governor default V42 tidak berubah.
+
+## Memoization & kalibrasi state quantization (`memo.py`, `memo_eval.py`)
+
+Meniru jalur reuse client (`abr-ndnv6.js`) + bridge di simulator: state → bucket → HIT (pakai aksi cache, tanpa inferensi) /
+MISS (PPO jalan, hasil disimpan, penulis pertama menang) / BYPASS (governor panic, memo tidak disentuh). Model PPO dan
+governor TIDAK diubah; yang diuji hanya nilai kuantisasi (batas buffer & throughput). Jumlah state dikunci 64 agar yang
+terukur adalah *posisi* batas, bukan kapasitas state space.
+
+Q0 = nilai client sekarang (buffer 5.1/15/25, tp 1.2/2.3/3.8). Perbandingan batas direplikasi persis (`buffer <=`, `tp <`);
+`assets/memo_q0_bucket_vectors.json` adalah 564 vektor keluaran `bucketOf()` asli (dijalankan di node), dicek oleh
+`training/test_memo.py`.
+
+```bash
+# 1) TRAIN: beban segmen nyata, distribusi state, kandidat QL (tp di antara beban aktual) & QD (kemurnian aksi tertinggi)
+python training/ModelV43.py memo-analyze --run v43_pure_r1_s42@g6
+# 2) VAL: tiap kuantisasi vs tanpa memo di episode yang sama (paired)
+python training/ModelV43.py memo-eval --run v43_pure_r1_s42@g6 --quants q0 q1 q2 q3 @logs/rl_logs_v43/results/quant_candidates.json --offsets 10
+python training/ModelV43.py memo-eval --run v43_pure_r1_s42@g6 --scope episode --quants q0 q1 q2 q3   # batas bawah CHR (1 klien)
+# 3) bekukan satu konfigurasi, 4) TEST sekali (maks 2 kuantisasi; sweep ditolak kecuali --allow-test-sweep)
+python training/ModelV43.py memo-eval --run v43_pure_r1_s42@g6 --quants q0 <pilihan> --traces test
+python -m pytest training/test_memo.py -q
+```
+
+Metrik: `chr` (HIT/keputusan), `inference_saved` (HIT/semua langkah), `raw_agree` (aksi cache = aksi segar),
+`post_gov_agree` (aksi ter-eksekusi setelah governor sama), `unsafe_up` (aksi cache lebih tinggi dari aksi segar setelah
+governor = risiko stall), plus selisih berpasangan QoE/stall/bitrate/switch vs `+nomemo`.
+
+Batasan tahap 1 (jangan dibaca berlebihan): cache tanpa eviction & tanpa kedaluwarsa (`--ttl-s`, `--capacity` untuk tahap 4);
+`shared` = optimistis dan bergantung urutan episode, `episode` = pesimistis; satu PPO seed; latensi NDN/bridge tidak
+disimulasikan; QoE memo yang naik tidak otomatis berarti memo "bagus" (cache beku bisa bertindak sebagai peredam switching).
+Karena trace test sudah dilihat untuk governor, klaim final yang independen butuh holdout trace tambahan.

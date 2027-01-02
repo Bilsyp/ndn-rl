@@ -8,6 +8,8 @@ Memoization BELUM termasuk (opsi A: standalone policy dulu, memoization dievalua
     python training/verify_v43.py                                   # cek aset + environment (tanpa trace)
     python training/ModelV43.py train --variants pure --rewards r1 --seeds 42 --steps 1000000
     python training/ModelV43.py eval  --specs rate@nogov buffer@nogov v42_pure_s42@nogov v43_pure_r1_s42
+    python training/ModelV43.py memo-analyze --run v43_pure_r1_s42@g6                      # kalibrasi kuantisasi, trace TRAIN
+    python training/ModelV43.py memo-eval --run v43_pure_r1_s42@g6 --quants q0 q1 q2 q3    # memoization di VAL (paired vs tanpa memo)
 """
 import argparse
 import os
@@ -56,7 +58,76 @@ def main():
                    default=None, help="tulis log per-step (spec, scenario, trace, segmen, target/exec idx, buffer, "
                                       "stall, veto/clamp/panic, estimasi) ke CSV ini")
 
+    m = sub.add_parser("memo-analyze", help="fase TRAIN: beban segmen nyata, distribusi state, kandidat kuantisasi (QL, QD)")
+    m.add_argument("--run", required=True, help="policy+governor tanpa memo, mis. v43_pure_r1_s42@g6")
+    m.add_argument("--traces", default="train", help="default train; jangan pakai val/test untuk membentuk kandidat")
+    m.add_argument("--offsets", type=int, default=1)
+    m.add_argument("--out-json", default=os.path.join(cfg.LOG_ROOT, "results", "quant_candidates.json"))
+
+    v = sub.add_parser("memo-eval", help="fase VAL/TEST: memoization aktif per kuantisasi, paired vs tanpa memo")
+    v.add_argument("--run", required=True, help="policy+governor, mis. v43_pure_r1_s42@g6")
+    v.add_argument("--quants", nargs="+", default=["q0", "q1", "q2", "q3"],
+                   help="q0..q3 | nama=b1,b2,b3/t1,t2,t3 | @file.json (keluaran memo-analyze)")
+    v.add_argument("--traces", default="val")
+    v.add_argument("--offsets", type=int, default=1)
+    v.add_argument("--scope", choices=("shared", "episode"), default="shared",
+                   help="shared = satu cache untuk semua episode (urutan berpengaruh) | episode = cache kosong tiap episode")
+    v.add_argument("--ttl-s", type=float, default=None, help="default tanpa kedaluwarsa (tahap 1)")
+    v.add_argument("--capacity", type=int, default=None, help="default tanpa eviction (tahap 1)")
+    v.add_argument("--rebuf-penalty", type=float, default=cfg.REBUF_PENALTY)
+    v.add_argument("--dump-steps", nargs="?", const=os.path.join(cfg.LOG_ROOT, "results", "memo_steps.csv"), default=None)
+    v.add_argument("--out", default=os.path.join(cfg.LOG_ROOT, "results", "memo_eval.csv"))
+    v.add_argument("--allow-test-sweep", action="store_true",
+                   help="izinkan >2 kuantisasi di trace test (default ditolak: test hanya untuk konfigurasi yang sudah dibekukan)")
+
     a = ap.parse_args()
+    if a.cmd == "memo-analyze":
+        import json
+        import pandas as pd
+        from v43.memo_eval import analyze_quant
+        pd.set_option("display.width", 200)
+        if a.traces not in ("train",):
+            print(f"[peringatan] kandidat dibentuk dari trace '{a.traces}', bukan train -> val/test tidak lagi independen")
+        r = analyze_quant(a.run, trace_set=a.traces, offsets=a.offsets)
+        print(f"\n1) Beban segmen NYATA per level (Mbps, video+audio) vs nominal MPD\n{r['loads'].round(3).to_string(index=False)}")
+        print(f"\n2) Distribusi state pada {r['n_steps']} langkah (non-panic)\n{r['states'].round(2).to_string(index=False)}")
+        print(f"\n3) Kemurnian aksi PPO per kuantisasi (train; batas atas raw agreement cache ideal)\n"
+              f"{r['purity'].round(3).to_string(index=False)}")
+        os.makedirs(os.path.dirname(a.out_json), exist_ok=True)
+        with open(a.out_json, "w") as f:
+            json.dump({q.name: {"buffer_bounds": list(q.buffer_bounds), "tp_bounds": list(q.tp_bounds)}
+                       for q in r["candidates"].values()}, f, indent=1)
+        print(f"\nKandidat -> {a.out_json}  (pakai: memo-eval --quants q0 @{a.out_json})")
+        return
+    if a.cmd == "memo-eval":
+        import json
+        import pandas as pd
+        from v43.memo import parse_quant, QuantConfig
+        from v43.memo_eval import evaluate_memo, memo_paired
+        pd.set_option("display.width", 220)
+        quants = []
+        for t in a.quants:
+            if t.startswith("@"):
+                with open(t[1:]) as f:
+                    quants += [QuantConfig(k, tuple(v["buffer_bounds"]), tuple(v["tp_bounds"])) for k, v in json.load(f).items()]
+            else:
+                quants.append(parse_quant(t))
+        seen, uniq = set(), []
+        for q in quants:                                   # q0 dari file + q0 preset tidak boleh ganda
+            if q.name not in seen:
+                seen.add(q.name)
+                uniq.append(q)
+        if a.traces == "test" and len(uniq) > 2 and not a.allow_test_sweep:
+            ap.error("trace test hanya untuk konfigurasi yang sudah dibekukan (maks 2 kuantisasi). "
+                     "Pilih di val dulu, atau --allow-test-sweep bila memang sengaja.")
+        table, eps = evaluate_memo(a.run, uniq, trace_set=a.traces, offsets=a.offsets, scope=a.scope, ttl_s=a.ttl_s,
+                                   capacity=a.capacity, rebuf_penalty=a.rebuf_penalty, out_csv=a.out,
+                                   steps_csv=a.dump_steps)
+        print(table.round(3).to_string(index=False))
+        print(f"\nSelisih berpasangan vs tanpa memo (z>2 bertanda *):")
+        print(memo_paired(eps).round(3).to_string(index=False))
+        print(f"\nCSV: {a.out} (+ _episodes.csv)")
+        return
     if a.cmd == "export-governor":
         from v43.governor_contract import export
         c = export(a.out, n_vectors=a.n_vectors)
