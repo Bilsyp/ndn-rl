@@ -3,8 +3,10 @@ memo_cache.py — cache keputusan dengan masa berlaku (Temporal Validity of Cach
 
 Tiap entri: kunci -> (aksi, created_at). Umur = clock - created_at. Status lookup:
   fresh   : umur < ttl_s (ttl_s=None -> selalu fresh)                       -> HIT, inferensi terhemat
-  stale   : ttl_s <= umur < ttl_s + grace_s (hanya bila grace_s diberikan)  -> dipakai TAPI direvalidasi (stale-while-revalidate:
-            aksi cache dieksekusi, aksi segar dihitung di belakang dan menimpa entri) -> tidak menghemat inferensi, hanya latensi
+  stale   : ttl_s <= umur < ttl_s + grace_s (hanya bila grace_s diberikan)  -> aksi cache dipakai. Dua mode (stale_mode):
+            "revalidate" = stale-while-revalidate: aksi segar dihitung di belakang dan MENIMPA entri (inferensi tetap jalan, latensi terhemat)
+            "serve"      = stale allowed: dipakai apa adanya, tanpa inferensi ulang dan tanpa refresh (entri menua terus sampai
+                           lewat ttl+grace lalu expired); inferensi terhemat
   expired : entri ada tapi sudah lewat masa berlaku                          -> MISS, PPO jalan, entri ditimpa
   cold    : kunci belum pernah ada                                           -> MISS, PPO jalan, entri ditulis
 Penulis pertama menang selama entri masih fresh (put() tidak menimpa entri fresh), seperti publish bridge.
@@ -27,8 +29,11 @@ def age_bucket(age_s):
 
 
 class TemporalCache(MemoCache):
-    def __init__(self, ttl_s=None, capacity=None, grace_s=None):
+    def __init__(self, ttl_s=None, capacity=None, grace_s=None, stale_mode="revalidate"):
         super().__init__(ttl_s=ttl_s, capacity=capacity)
+        if stale_mode not in ("revalidate", "serve"):
+            raise ValueError("stale_mode harus 'revalidate' atau 'serve'")
+        self.stale_mode = stale_mode
         if grace_s is not None and ttl_s is None:
             raise ValueError("grace_s hanya berarti bila ttl_s diberikan")
         self.grace_s = grace_s
@@ -51,5 +56,5 @@ class TemporalCache(MemoCache):
 
     def describe(self):
         ttl = "unlimited" if self.ttl_s is None else f"{self.ttl_s:g}s"
-        g = "" if self.grace_s is None else f", stale<= +{self.grace_s:g}s"
+        g = "" if self.grace_s is None else f", stale<= +{self.grace_s:g}s ({self.stale_mode})"
         return f"ttl={ttl}{g}"

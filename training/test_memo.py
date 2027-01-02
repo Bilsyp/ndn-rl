@@ -205,6 +205,45 @@ def test_short_ttl_kills_hits_and_stale_recovers_them():
     assert not age_table(stale).empty
 
 
+def test_stale_serve_no_refresh_vs_revalidate():
+    from v43.memo_cache import TemporalCache
+    from v43.memo_eval import age_table, evaluate_memo_configs
+    c = TemporalCache(ttl_s=10.0, grace_s=50.0, stale_mode="serve")
+    c.put("k", 1)
+    c.clock = 20.0
+    assert c.lookup("k")[0] == "stale"
+    c.clock = 61.0
+    assert c.lookup("k")[0] == "expired"               # tanpa refresh, entri menua sampai ttl+grace
+    q = QUANT_PRESETS["q0"]
+    def cf(mode):
+        return [{"label": "m", "quant": q, "scope": "episode", "ttl_s": 2.0, "grace_s": float("inf"), "stale_mode": mode,
+                 "capacity": None, "arrival_gap_s": 0.0}]
+    _, rv = evaluate_memo_configs("v43_pure_r1_s42@g6", cf("revalidate"), policy=policy_by_est, traces=synth_traces(), scenarios=SCEN)
+    _, sv = evaluate_memo_configs("v43_pure_r1_s42@g6", cf("serve"), policy=policy_by_est, traces=synth_traces(), scenarios=SCEN)
+    from v43.memo_eval import aggregate_memo
+    rv, sv = rv[rv.quant == "Q0"], sv[sv.quant == "Q0"]
+    assert rv.memo_stale_nr.sum() == 0 and rv.memo_stale.sum() > 0
+    assert sv.memo_stale.sum() == 0 and sv.memo_stale_nr.sum() > 0
+    # serve menghemat lebih banyak panggilan PPO daripada revalidate (yang tetap memanggil PPO di tiap stale)
+    assert sv.policy_calls.sum() < rv.policy_calls.sum()
+    assert (rv.policy_calls == rv.memo_cold + rv.memo_expired + rv.memo_stale).all()
+    t = age_table(pd_concat(rv, sv), by_network=True)
+    assert set(t["network"]) <= {"bagus", "sedang", "buruk", "native"}
+
+
+def pd_concat(*a):
+    import pandas as pd
+    return pd.concat(a, ignore_index=True)
+
+
+def test_terminal_buffer_counts_in_episode_duration():
+    from v43.memo_eval import run_memo_episode
+    env = AbrEnvV43(synth_traces(), gov_mode="none", episode_mode="full")
+    opts = {"trace_idx": 0, "startup": True, "target_mean": 2.5, "scale_mode": "scaled"}
+    df, dur = run_memo_episode(env, policy_by_est, opts, None, None)
+    assert abs(dur - (env.link.t - 0.0 + env.buffer)) < 1e-9 and env.buffer > 0
+
+
 if __name__ == "__main__":
     fails = 0
     for n, f in list(globals().items()):

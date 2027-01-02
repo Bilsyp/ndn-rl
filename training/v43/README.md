@@ -169,8 +169,14 @@ Karena trace test sudah dilihat untuk governor, klaim final yang independen butu
 ### Temporal Validity (TTL) — `memo_cache.py`, subcommand `memo-ttl`
 
 Satu variabel baru: umur cache keputusan. Env, reward, dan PPO tidak berubah; `TemporalCache` dipanggil dari evaluator.
-Status lookup: `fresh` (umur < TTL, HIT, inferensi terhemat) | `stale` (lewat TTL tapi masih dalam `grace`: aksi cache dipakai lalu
-direvalidasi, jadi latensi terhemat tapi inferensi TIDAK) | `expired` (MISS, ditimpa) | `cold` (belum pernah ada).
+Status lookup: `fresh` (umur < TTL, HIT, inferensi terhemat) | `stale` (lewat TTL tapi masih dalam `grace`) | `expired` (MISS, ditimpa) |
+`cold` (belum pernah ada). Tiga mekanisme: *strict freshness* (tanpa grace: expired = inferensi ulang + refresh), *stale allowed*
+(`:serve`, stale dipakai apa adanya: tanpa inferensi dan tanpa refresh, entri menua sampai ttl+grace) dan *stale-while-revalidate*
+(`:revalidate`, default: stale dipakai, inferensi tetap jalan dan menimpa entri; hemat latensi, bukan inferensi).
+Catatan: `serve` dengan grace `inf` identik dengan TTL tak terbatas; pakai grace hingga (mis. `shared:10:50:serve`).
+Episode dihitung sampai playback habis (sisa buffer setelah segmen terakhir ikut), jadi `--arrival-gap-s` = jarak sejak playback selesai.
+`inference_saved`/`inference_reduction` adalah PERKIRAAN deployment: simulator tetap memanggil PPO tiap step (perlu aksi segar untuk
+agreement); yang dihitung adalah panggilan yang TIDAK diperlukan (`policy_calls` = miss + expired + stale yang direvalidasi).
 Clock simulasi berjalan terus antar-episode (umur = waktu simulasi nyata, termasuk idle buffer penuh) + `--arrival-gap-s`
 (jeda sampai klien berikutnya di cache shared). Scope `episode` mengosongkan cache dan clock tiap episode.
 

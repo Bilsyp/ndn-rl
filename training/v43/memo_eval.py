@@ -56,24 +56,31 @@ def run_memo_episode(env, policy, options, quant, cache, clock_base=0.0):
                                 unsafe_up=float(g_cached["executed_idx"] > g_fresh["executed_idx"]))
                     proposed = cached
                     if status == "stale":
-                        cache.refresh(key, fresh)                 # stale-while-revalidate
+                        if cache.stale_mode == "revalidate":
+                            cache.refresh(key, fresh)             # stale-while-revalidate: inferensi jalan, entri diperbarui
+                        else:
+                            memo["memo_state"] = "stale_nr"       # stale allowed: dipakai apa adanya, tanpa inferensi/refresh
                 else:
                     memo.update(memo_state="expired" if status == "expired" else "miss", age_s=age if age is not None else np.nan)
                     cache.put(key, fresh)
         obs, _, term, trunc, info = env.step(proposed)
         rows.append({**{k: v for k, v in info.items() if k != "reward_breakdown"}, **memo})
         if term or trunc:
-            return pd.DataFrame(rows), env.link.t - t0
+            # durasi = unduhan + idle + SISA BUFFER yang masih diputar setelah segmen terakhir selesai diunduh
+            # (klien masih aktif sampai playback habis; arrival_gap_s dihitung sejak saat itu)
+            return pd.DataFrame(rows), env.link.t - t0 + env.buffer
 
 
 def summarize_memo(df, rebuf_penalty):
     s = summarize(df, rebuf_penalty)
     st = df["memo_state"]
-    hit, stale, expired, miss = (st == "hit"), (st == "stale"), (st == "expired"), (st == "miss")
-    served = hit | stale                                       # aksi cache benar-benar dieksekusi
+    hit, stale, stale_nr, expired, miss = (st == "hit"), (st == "stale"), (st == "stale_nr"), (st == "expired"), (st == "miss")
+    served = hit | stale | stale_nr                            # aksi cache benar-benar dieksekusi
     s.update({
-        "steps": len(df), "memo_decisions": int((hit | stale | expired | miss).sum()), "memo_hits": int(hit.sum()),
-        "memo_stale": int(stale.sum()), "memo_expired": int(expired.sum()), "memo_cold": int(miss.sum()),
+        "steps": len(df), "memo_decisions": int((served | expired | miss).sum()), "memo_hits": int(hit.sum()),
+        "memo_stale": int(stale.sum()), "memo_stale_nr": int(stale_nr.sum()),
+        # panggilan PPO yang BENAR-BENAR perlu di deployment: MISS, expired, dan stale yang direvalidasi (panic/bypass & hit tidak)
+        "policy_calls": int((miss | expired | stale).sum()), "memo_expired": int(expired.sum()), "memo_cold": int(miss.sum()),
         "memo_bypass": int((st == "bypass").sum()),
         "raw_agree_hits": float(df.loc[served, "raw_agree"].sum()),
         "post_agree_hits": float(df.loc[served, "post_agree"].sum()),
@@ -138,7 +145,7 @@ def evaluate_memo_configs(run_spec, configs, trace_set="val", offsets=1, rebuf_p
                     assets=assets, gov_opts=gov_opts)
 
     def new_cache(c):
-        return TemporalCache(c.get("ttl_s"), c.get("capacity"), c.get("grace_s"))
+        return TemporalCache(c.get("ttl_s"), c.get("capacity"), c.get("grace_s"), c.get("stale_mode", "revalidate"))
 
     ep_rows, step_frames = [], []
     for c in [None] + list(configs):
@@ -159,6 +166,7 @@ def evaluate_memo_configs(run_spec, configs, trace_set="val", offsets=1, rebuf_p
                     clock += dur + (0.0 if c is None else float(c.get("arrival_gap_s") or 0.0))
                     meta = {} if c is None else {"scope": c["scope"], "ttl_s": c.get("ttl_s") if c.get("ttl_s") is not None else np.inf,
                                                  "grace_s": c.get("grace_s") if c.get("grace_s") is not None else np.nan,
+                                                 "stale_mode": c.get("stale_mode", "revalidate"),
                                                  "arrival_gap_s": c.get("arrival_gap_s") or 0.0}
                     ep_rows.append({"spec": spec, "scenario": label, "trace_idx": i, "offset": k,
                                     "quant": "none" if quant is None else quant.name, **meta,
@@ -183,7 +191,8 @@ def aggregate_memo(eps):
     menghemat inferensi). agree/unsafe dihitung atas semua aksi cache yang dieksekusi (fresh + stale)."""
     rows = []
     for (spec, sc), g in eps.groupby(["spec", "scenario"], sort=False):
-        d, h, st = g["memo_decisions"].sum(), g["memo_hits"].sum(), g["memo_stale"].sum()
+        d, h, st_r, st_n = g["memo_decisions"].sum(), g["memo_hits"].sum(), g["memo_stale"].sum(), g["memo_stale_nr"].sum()
+        st = st_r + st_n
         sv = h + st
         sem = lambda c: g[c].std(ddof=1) / np.sqrt(len(g)) if len(g) > 1 else 0.0  # noqa: E731
         rows.append({
@@ -193,7 +202,11 @@ def aggregate_memo(eps):
             "expired_rate": g["memo_expired"].sum() / d if d else np.nan,
             "cold_miss_rate": g["memo_cold"].sum() / d if d else np.nan,
             "decision_age_s": g["age_sum_served"].sum() / sv if sv else np.nan,
-            "inference_saved": h / g["steps"].sum(),
+            # PERKIRAAN: simulator tetap memanggil PPO di tiap step (perlu aksi segar untuk menghitung agreement).
+            # inference_saved = langkah yang TIDAK memerlukan PPO di deployment / semua langkah;
+            # inference_reduction = 1 - panggilan PPO yang diperlukan / keputusan non-panic (panic tak memanggil PPO di kedua sisi).
+            "inference_saved": (h + st_n) / g["steps"].sum(),
+            "inference_reduction": 1.0 - g["policy_calls"].sum() / d if d else np.nan,
             "raw_agree": g["raw_agree_hits"].sum() / sv if sv else np.nan,
             "post_gov_agree": g["post_agree_hits"].sum() / sv if sv else np.nan,
             "unsafe_up": g["unsafe_up_hits"].sum() / sv if sv else np.nan,
@@ -207,16 +220,23 @@ def aggregate_memo(eps):
     return pd.DataFrame(rows)
 
 
-def age_table(eps):
-    """Kesepakatan aksi menurut UMUR keputusan cache saat dipakai: per spec (semua skenario), per bucket umur."""
+NETWORK_GROUP = {"3.5": "bagus", "4.5": "bagus", "2.5": "sedang", "stress_1.5": "buruk", "stress_0.8": "buruk", "native": "native"}
+
+
+def age_table(eps, by_network=False):
+    """Agreement menurut UMUR keputusan cache saat dipakai, per spec dan bucket umur. by_network=True memisahkan juga
+    per kondisi jaringan (bagus/sedang/buruk/native) supaya efek umur tidak tercampur dengan beda jaringan."""
     rows = []
-    for spec, g in eps.groupby("spec", sort=False):
+    e = eps.assign(network=eps["scenario"].astype(str).map(NETWORK_GROUP).fillna("lain"))
+    keys = ["spec", "network"] if by_network else ["spec"]
+    for k, g in e.groupby(keys, sort=False):
         if "age0_n" not in g:
             continue
+        k = k if isinstance(k, tuple) else (k,)
         for i, lab in enumerate(AGE_LABELS):
             n = g[f"age{i}_n"].sum()
             if n:
-                rows.append({"spec": spec, "age": lab, "n_served": int(n),
+                rows.append({**dict(zip(keys, k)), "age": lab, "n_served": int(n),
                              "post_gov_agree": g[f"age{i}_post_agree"].sum() / n,
                              "unsafe_up": g[f"age{i}_unsafe_up"].sum() / n})
     return pd.DataFrame(rows)
