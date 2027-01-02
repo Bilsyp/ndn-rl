@@ -165,3 +165,27 @@ Batasan tahap 1 (jangan dibaca berlebihan): cache tanpa eviction & tanpa kedaluw
 `shared` = optimistis dan bergantung urutan episode, `episode` = pesimistis; satu PPO seed; latensi NDN/bridge tidak
 disimulasikan; QoE memo yang naik tidak otomatis berarti memo "bagus" (cache beku bisa bertindak sebagai peredam switching).
 Karena trace test sudah dilihat untuk governor, klaim final yang independen butuh holdout trace tambahan.
+
+### Temporal Validity (TTL) — `memo_cache.py`, subcommand `memo-ttl`
+
+Satu variabel baru: umur cache keputusan. Env, reward, dan PPO tidak berubah; `TemporalCache` dipanggil dari evaluator.
+Status lookup: `fresh` (umur < TTL, HIT, inferensi terhemat) | `stale` (lewat TTL tapi masih dalam `grace`: aksi cache dipakai lalu
+direvalidasi, jadi latensi terhemat tapi inferensi TIDAK) | `expired` (MISS, ditimpa) | `cold` (belum pernah ada).
+Clock simulasi berjalan terus antar-episode (umur = waktu simulasi nyata, termasuk idle buffer penuh) + `--arrival-gap-s`
+(jeda sampai klien berikutnya di cache shared). Scope `episode` mengosongkan cache dan clock tiap episode.
+
+```bash
+# tabel eksperimen: episode/shared unlimited, TTL 5/10/30 (episode & shared), shared TTL 10 + stale reuse
+python training/ModelV43.py memo-ttl --run v43_pure_r1_s42@g6 --traces val --offsets 10 \
+  --out logs/rl_logs_v43/results/memo_ablation/memo_ttl_s42_gap0.csv
+# pencarian TTL: tambah 5 10 20 30 60 120 untuk kedua scope; sapu jeda kedatangan (0 = optimistis)
+python training/ModelV43.py memo-ttl --run v43_pure_r1_s42@g6 --configs --sweep 5 10 20 30 60 120 --arrival-gap-s 60
+# konfigurasi bebas: scope:ttl[:grace]  (inf = tanpa batas)
+python training/ModelV43.py memo-ttl --run v43_pure_r1_s42@g6 --configs shared:20 shared:10:30 episode:inf
+```
+
+Metrik baru (per spec): `chr` (hit fresh), `stale_ratio`, `expired_rate`, `cold_miss_rate`, `decision_age_s` (umur rata-rata
+aksi cache yang dieksekusi), dan tabel agreement/unsafe_up per bucket umur (0-5, 5-10, 10-30, 30-60, >60 dtk).
+Keterbatasan: klien disimulasikan BERURUTAN, bukan bersamaan; CHR shared di sini bergantung `--arrival-gap-s` dan bukan
+estimasi trafik nyata (itu butuh simulasi klien konkuren). Interval keputusan ~ durasi segmen (4.8-5.0 dtk) saat buffer penuh, jadi
+TTL <= 5 dtk praktis hanya bisa HIT di fase startup atau dari klien lain.

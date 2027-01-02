@@ -80,7 +80,71 @@ def main():
     v.add_argument("--allow-test-sweep", action="store_true",
                    help="izinkan >2 kuantisasi di trace test (default ditolak: test hanya untuk konfigurasi yang sudah dibekukan)")
 
+    t = sub.add_parser("memo-ttl", help="Temporal Validity: uji TTL / scope / stale reuse, paired vs tanpa memo")
+    t.add_argument("--run", required=True, help="policy+governor, mis. v43_pure_r1_s42@g6")
+    t.add_argument("--quants", nargs="+", default=["QD=12.5,18.5,23.5/1.0,1.7,2.5"],
+                   help="default: QD dibekukan (seed 42, train). q0..q3 | nama=b1,b2,b3/t1,t2,t3")
+    t.add_argument("--configs", nargs="*", default=None,
+                   help="scope:ttl[:grace] dengan ttl/grace dalam detik atau 'inf'. Contoh: episode:inf shared:30 shared:10:inf "
+                        "(grace angka/inf = stale reuse: aksi kedaluwarsa dipakai lalu direvalidasi). "
+                        "Default = tabel eksperimen: episode:inf shared:inf {episode,shared}:{5,10,30} shared:10:inf")
+    t.add_argument("--sweep", nargs="*", type=float, default=[], metavar="TTL_S",
+                   help="tambah konfigurasi episode:TTL dan shared:TTL untuk tiap nilai (pencarian TTL)")
+    t.add_argument("--arrival-gap-s", type=float, default=0.0,
+                   help="jeda (dtk simulasi) antara akhir satu episode dan kedatangan klien berikutnya di cache shared. "
+                        "0 = klien berikutnya langsung mulai (optimistis). Sapu mis. 0, 30, 300")
+    t.add_argument("--traces", default="val")
+    t.add_argument("--offsets", type=int, default=1)
+    t.add_argument("--rebuf-penalty", type=float, default=cfg.REBUF_PENALTY)
+    t.add_argument("--out", default=os.path.join(cfg.LOG_ROOT, "results", "memo_ttl.csv"))
+    t.add_argument("--allow-test-sweep", action="store_true")
+
     a = ap.parse_args()
+    if a.cmd == "memo-ttl":
+        import pandas as pd
+        from v43.memo import parse_quant
+        from v43.memo_eval import age_table, evaluate_memo_configs, memo_paired
+        pd.set_option("display.width", 250)
+        pd.set_option("display.max_columns", 40)
+        inf = float("inf")
+        num = lambda x: inf if x.lower() == "inf" else float(x)  # noqa: E731
+        texts = a.configs if a.configs else (["episode:inf", "shared:inf"] + [f"{sc}:{t}" for t in (5, 10, 30) for sc in ("episode", "shared")]
+                                              + ["shared:10:inf"]) if a.configs is None else []
+        texts += [f"{sc}:{t:g}" for t in a.sweep for sc in ("episode", "shared")]
+        quants = [parse_quant(x) for x in a.quants]
+        if a.traces == "test" and (len(quants) * len(texts) > 2) and not a.allow_test_sweep:
+            ap.error("trace test hanya untuk konfigurasi yang sudah dibekukan (maks 2). Pilih TTL di val dulu, atau --allow-test-sweep.")
+        configs, seen = [], set()
+        for q in quants:
+            for tx in texts:
+                parts = tx.split(":")
+                scope, ttl = parts[0], num(parts[1])
+                grace = num(parts[2]) if len(parts) > 2 else None
+                ttl_s = None if ttl == inf else ttl
+                if grace is not None and ttl_s is None:
+                    ap.error(f"'{tx}': stale reuse butuh ttl hingga")
+                label = f"memo[{q.name}|{scope}|ttl={'inf' if ttl_s is None else f'{ttl_s:g}'}" + \
+                        ("" if grace is None else f"|stale+{'inf' if grace == inf else f'{grace:g}'}") + "]"
+                if label in seen:
+                    continue
+                seen.add(label)
+                configs.append({"label": label, "quant": q, "scope": scope, "ttl_s": ttl_s, "grace_s": grace,
+                                "capacity": None, "arrival_gap_s": a.arrival_gap_s})
+        table, eps = evaluate_memo_configs(a.run, configs, trace_set=a.traces, offsets=a.offsets,
+                                           rebuf_penalty=a.rebuf_penalty, out_csv=a.out)
+        allr = table.groupby("spec", sort=False).mean(numeric_only=True).reset_index()
+        cols = ["spec", "chr", "stale_ratio", "expired_rate", "cold_miss_rate", "decision_age_s", "inference_saved", "post_gov_agree",
+                "unsafe_up", "qoe", "total_stall_s", "switches"]
+        print(f"\nRingkasan (rata-rata 6 skenario, arrival_gap={a.arrival_gap_s:g}s)\n{allr[cols].round(3).to_string(index=False)}")
+        print("\nSelisih berpasangan vs tanpa memo (semua skenario digabung; z>2 bertanda *)")
+        pt = memo_paired(eps)
+        pt = pt[pt["metric"].isin(["qoe", "total_stall_s", "switches"])]
+        allp = pt.pivot_table(index="spec", columns="metric", values="mean_diff", aggfunc="mean", sort=False)
+        allp.columns = [f"d_{c}" for c in allp.columns]
+        print(allp.round(3).to_string())
+        print(f"\nAgreement menurut umur keputusan cache\n{age_table(eps).round(3).to_string(index=False)}")
+        print(f"\nCSV: {a.out} (+ _episodes.csv)")
+        return
     if a.cmd == "memo-analyze":
         import json
         import pandas as pd

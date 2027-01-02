@@ -20,7 +20,8 @@ from . import config as cfg
 from .environment import AbrEnvV43
 from .evaluate import load_policy, load_trace_set, parse_spec, paired_table, summarize, trace_offsets
 from .media_assets import MediaAssets
-from .memo import MemoCache, QuantConfig, QUANT_PRESETS
+from .memo import QuantConfig, QUANT_PRESETS
+from .memo_cache import AGE_LABELS, TemporalCache, age_bucket
 from .network import prepare_trace
 
 MEMO_PAIRED_METRICS = ["qoe", "avg_bitrate", "total_stall_s", "stall_events", "switches", "override_rate"]
@@ -36,7 +37,7 @@ def run_memo_episode(env, policy, options, quant, cache, clock_base=0.0):
         buf, est, last = env.buffer, env._est_mbps(), env.last_idx
         fresh = int(policy(obs, env))
         memo = {"memo_state": "off", "fresh_idx": fresh, "cached_idx": -1, "raw_agree": np.nan,
-                "post_agree": np.nan, "unsafe_up": np.nan, "state": ""}
+                "post_agree": np.nan, "unsafe_up": np.nan, "state": "", "age_s": np.nan}
         proposed = fresh
         if quant is not None:
             g_fresh = env.preview_governor(fresh)
@@ -46,16 +47,19 @@ def run_memo_episode(env, policy, options, quant, cache, clock_base=0.0):
             else:
                 cache.clock = clock_base + (env.link.t - t0)
                 key = quant.key(buf, est, last)
-                cached = cache.get(key)
-                if cached is None:
-                    memo["memo_state"] = "miss"
-                    cache.put(key, fresh)
-                else:
+                status, cached, age = cache.lookup(key)
+                if status in ("fresh", "stale"):
                     g_cached = env.preview_governor(cached)
-                    memo.update(memo_state="hit", cached_idx=cached, raw_agree=float(cached == fresh),
+                    memo.update(memo_state="hit" if status == "fresh" else "stale", cached_idx=cached, age_s=age,
+                                raw_agree=float(cached == fresh),
                                 post_agree=float(g_cached["executed_idx"] == g_fresh["executed_idx"]),
                                 unsafe_up=float(g_cached["executed_idx"] > g_fresh["executed_idx"]))
                     proposed = cached
+                    if status == "stale":
+                        cache.refresh(key, fresh)                 # stale-while-revalidate
+                else:
+                    memo.update(memo_state="expired" if status == "expired" else "miss", age_s=age if age is not None else np.nan)
+                    cache.put(key, fresh)
         obs, _, term, trunc, info = env.step(proposed)
         rows.append({**{k: v for k, v in info.items() if k != "reward_breakdown"}, **memo})
         if term or trunc:
@@ -64,23 +68,32 @@ def run_memo_episode(env, policy, options, quant, cache, clock_base=0.0):
 
 def summarize_memo(df, rebuf_penalty):
     s = summarize(df, rebuf_penalty)
-    hit, miss = (df["memo_state"] == "hit"), (df["memo_state"] == "miss")
-    n_hit, n_dec = int(hit.sum()), int(hit.sum() + miss.sum())
+    st = df["memo_state"]
+    hit, stale, expired, miss = (st == "hit"), (st == "stale"), (st == "expired"), (st == "miss")
+    served = hit | stale                                       # aksi cache benar-benar dieksekusi
     s.update({
-        "steps": len(df), "memo_decisions": n_dec, "memo_hits": n_hit,
-        "memo_bypass": int((df["memo_state"] == "bypass").sum()),
-        "raw_agree_hits": float(df.loc[hit, "raw_agree"].sum()),
-        "post_agree_hits": float(df.loc[hit, "post_agree"].sum()),
-        "unsafe_up_hits": float(df.loc[hit, "unsafe_up"].sum()),
-        "states_seen": int(df.loc[hit | miss, "state"].nunique()),
+        "steps": len(df), "memo_decisions": int((hit | stale | expired | miss).sum()), "memo_hits": int(hit.sum()),
+        "memo_stale": int(stale.sum()), "memo_expired": int(expired.sum()), "memo_cold": int(miss.sum()),
+        "memo_bypass": int((st == "bypass").sum()),
+        "raw_agree_hits": float(df.loc[served, "raw_agree"].sum()),
+        "post_agree_hits": float(df.loc[served, "post_agree"].sum()),
+        "unsafe_up_hits": float(df.loc[served, "unsafe_up"].sum()),
+        "age_sum_served": float(df.loc[served, "age_s"].sum()),
+        "states_seen": int(df.loc[served | expired | miss, "state"].nunique()),
     })
+    ab = df.loc[served, "age_s"].map(age_bucket)
+    for i in range(len(AGE_LABELS)):
+        m = ab == i
+        s[f"age{i}_n"] = int(m.sum())
+        s[f"age{i}_post_agree"] = float(df.loc[served][m.values]["post_agree"].sum())
+        s[f"age{i}_unsafe_up"] = float(df.loc[served][m.values]["unsafe_up"].sum())
     return s
 
 
 # ================================================================================ evaluasi
 def evaluate_memo(run_spec, quants, trace_set="val", offsets=1, scope="shared", ttl_s=None, capacity=None,
                   rebuf_penalty=cfg.REBUF_PENALTY, out_csv=None, policy=None, traces=None, scenarios=None,
-                  steps_csv=None):
+                  steps_csv=None, grace_s=None, arrival_gap_s=0.0):
     """
     run_spec : spec seperti evaluate.py, mis. 'v43_pure_r1_s42@g6' (policy + governor; TANPA memo).
     quants   : list QuantConfig. Selalu ditambah baseline tanpa memo '<spec>+nomemo'.
@@ -88,10 +101,28 @@ def evaluate_memo(run_spec, quants, trace_set="val", offsets=1, scope="shared", 
                            bergantung urutan episode: yang pertama mengisi).
                'episode' = cache kosong tiap episode (batas bawah CHR: satu klien, tanpa berbagi).
     ttl_s/capacity : None = tanpa kedaluwarsa / tanpa eviction (tahap 1: efek kuantisasi terisolasi).
+    grace_s / arrival_gap_s : lihat evaluate_memo_configs.
     Mengembalikan (tabel agregat per spec x scenario, DataFrame per-episode).
     """
-    if scope not in ("shared", "episode"):
-        raise ValueError("scope harus 'shared' atau 'episode'")
+    configs = [{"label": f"memo[{q.name}]", "quant": q, "scope": scope, "ttl_s": ttl_s, "grace_s": grace_s,
+                "capacity": capacity, "arrival_gap_s": arrival_gap_s} for q in quants]
+    return evaluate_memo_configs(run_spec, configs, trace_set=trace_set, offsets=offsets, rebuf_penalty=rebuf_penalty,
+                                 out_csv=out_csv, policy=policy, traces=traces, scenarios=scenarios, steps_csv=steps_csv)
+
+
+def evaluate_memo_configs(run_spec, configs, trace_set="val", offsets=1, rebuf_penalty=cfg.REBUF_PENALTY, out_csv=None,
+                          policy=None, traces=None, scenarios=None, steps_csv=None):
+    """
+    configs : list dict {label, quant, scope ('shared'|'episode'), ttl_s (None = tanpa kedaluwarsa), grace_s (None = tanpa
+              stale reuse; angka/inf = aksi kedaluwarsa tetap dipakai selama ttl+grace lalu direvalidasi), capacity,
+              arrival_gap_s}. Semua konfigurasi + baseline '<run>+nomemo' berjalan di episode yang SAMA (paired).
+    Clock simulasi: dalam satu run berjalan terus antar-episode (umur entri = waktu simulasi nyata, termasuk
+    idle buffer penuh), ditambah `arrival_gap_s` (jeda sampai klien berikutnya mulai) setelah tiap episode. Scope
+    'episode' mengosongkan cache dan clock di awal tiap episode, jadi arrival_gap_s tidak berpengaruh di sana.
+    """
+    for c in configs:
+        if c["scope"] not in ("shared", "episode"):
+            raise ValueError("scope harus 'shared' atau 'episode'")
     name, gov_mode, gov_opts = parse_spec(run_spec)
     if policy is None:
         policy = load_policy(name)
@@ -101,29 +132,36 @@ def evaluate_memo(run_spec, quants, trace_set="val", offsets=1, scope="shared", 
     if not traces:
         raise RuntimeError(f"Trace kosong untuk '{trace_set}'")
     scenarios = scenarios or cfg.EVAL_SCENARIOS
-    print(f"[memo-eval] {run_spec} | trace: {trace_set} ({len(traces)}) | scope={scope} ttl={ttl_s} cap={capacity}")
+    print(f"[memo-eval] {run_spec} | trace: {trace_set} ({len(traces)}) | {len(configs)} konfigurasi + nomemo")
     assets = MediaAssets()
     env = AbrEnvV43(traces, gov_mode=gov_mode, reward_mode="r1", episode_mode="full", rebuf_penalty=rebuf_penalty,
                     assets=assets, gov_opts=gov_opts)
 
+    def new_cache(c):
+        return TemporalCache(c.get("ttl_s"), c.get("capacity"), c.get("grace_s"))
+
     ep_rows, step_frames = [], []
-    for quant in [None] + list(quants):
-        spec = f"{run_spec}+nomemo" if quant is None else f"{run_spec}+memo[{quant.name}]"
-        cache, clock = MemoCache(ttl_s, capacity), 0.0
+    for c in [None] + list(configs):
+        quant = None if c is None else c["quant"]
+        spec = f"{run_spec}+nomemo" if c is None else f"{run_spec}+{c['label']}"
+        cache, clock = (None, 0.0) if c is None else (new_cache(c), 0.0)
         for label, mean in scenarios:
             scale = "native" if mean is None else "scaled"
             for i in range(len(traces)):
                 trace_len = len(prepare_trace(traces[i][1], scale, mean))
                 for k, t0 in enumerate(trace_offsets(trace_len, offsets)):
-                    if scope == "episode":
-                        cache, clock = MemoCache(ttl_s, capacity), 0.0
+                    if c is not None and c["scope"] == "episode":
+                        cache, clock = new_cache(c), 0.0
                     opts = {"trace_idx": i, "startup": True, "target_mean": mean, "scale_mode": scale}
                     if offsets > 1:
                         opts["start_t"] = t0
                     ep, dur = run_memo_episode(env, policy, opts, quant, cache, clock)
-                    clock += dur
+                    clock += dur + (0.0 if c is None else float(c.get("arrival_gap_s") or 0.0))
+                    meta = {} if c is None else {"scope": c["scope"], "ttl_s": c.get("ttl_s") if c.get("ttl_s") is not None else np.inf,
+                                                 "grace_s": c.get("grace_s") if c.get("grace_s") is not None else np.nan,
+                                                 "arrival_gap_s": c.get("arrival_gap_s") or 0.0}
                     ep_rows.append({"spec": spec, "scenario": label, "trace_idx": i, "offset": k,
-                                    "quant": "none" if quant is None else quant.name,
+                                    "quant": "none" if quant is None else quant.name, **meta,
                                     **summarize_memo(ep, rebuf_penalty)})
                     if steps_csv:
                         step_frames.append(ep.assign(spec=spec, scenario=label, trace_idx=i, offset=k, step=range(len(ep))))
@@ -140,18 +178,25 @@ def evaluate_memo(run_spec, quants, trace_set="val", offsets=1, scope="shared", 
 
 
 def aggregate_memo(eps):
-    """Rasio memo dihitung dari JUMLAH (bukan rata-rata rasio per episode) supaya episode pendek tak bias."""
+    """Rasio memo dihitung dari JUMLAH (bukan rata-rata rasio per episode) supaya episode pendek tak bias.
+    chr = HIT FRESH / keputusan (inferensi terhemat). stale_ratio = dipakai walau kedaluwarsa (direvalidasi, tidak
+    menghemat inferensi). agree/unsafe dihitung atas semua aksi cache yang dieksekusi (fresh + stale)."""
     rows = []
     for (spec, sc), g in eps.groupby(["spec", "scenario"], sort=False):
-        d, h = g["memo_decisions"].sum(), g["memo_hits"].sum()
+        d, h, st = g["memo_decisions"].sum(), g["memo_hits"].sum(), g["memo_stale"].sum()
+        sv = h + st
         sem = lambda c: g[c].std(ddof=1) / np.sqrt(len(g)) if len(g) > 1 else 0.0  # noqa: E731
         rows.append({
             "spec": spec, "scenario": sc, "n_episodes": len(g),
             "chr": h / d if d else np.nan,
+            "stale_ratio": st / d if d else np.nan,
+            "expired_rate": g["memo_expired"].sum() / d if d else np.nan,
+            "cold_miss_rate": g["memo_cold"].sum() / d if d else np.nan,
+            "decision_age_s": g["age_sum_served"].sum() / sv if sv else np.nan,
             "inference_saved": h / g["steps"].sum(),
-            "raw_agree": g["raw_agree_hits"].sum() / h if h else np.nan,
-            "post_gov_agree": g["post_agree_hits"].sum() / h if h else np.nan,
-            "unsafe_up": g["unsafe_up_hits"].sum() / h if h else np.nan,
+            "raw_agree": g["raw_agree_hits"].sum() / sv if sv else np.nan,
+            "post_gov_agree": g["post_agree_hits"].sum() / sv if sv else np.nan,
+            "unsafe_up": g["unsafe_up_hits"].sum() / sv if sv else np.nan,
             "bypass_steps": int(g["memo_bypass"].sum()),
             "states_seen_mean": g["states_seen"].mean(),
             "qoe": g["qoe"].mean(), "qoe_sem": sem("qoe"),
@@ -159,6 +204,21 @@ def aggregate_memo(eps):
             "total_stall_s": g["total_stall_s"].mean(), "total_stall_s_sem": sem("total_stall_s"),
             "stall_events": g["stall_events"].mean(), "switches": g["switches"].mean(),
         })
+    return pd.DataFrame(rows)
+
+
+def age_table(eps):
+    """Kesepakatan aksi menurut UMUR keputusan cache saat dipakai: per spec (semua skenario), per bucket umur."""
+    rows = []
+    for spec, g in eps.groupby("spec", sort=False):
+        if "age0_n" not in g:
+            continue
+        for i, lab in enumerate(AGE_LABELS):
+            n = g[f"age{i}_n"].sum()
+            if n:
+                rows.append({"spec": spec, "age": lab, "n_served": int(n),
+                             "post_gov_agree": g[f"age{i}_post_agree"].sum() / n,
+                             "unsafe_up": g[f"age{i}_unsafe_up"].sum() / n})
     return pd.DataFrame(rows)
 
 

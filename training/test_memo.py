@@ -144,6 +144,67 @@ def test_purity_is_one_for_function_of_cell():
     assert purity(buf, est, last, tgt, q.buffer_bounds, q.tp_bounds) == 1.0
 
 
+def test_temporal_cache_statuses():
+    from v43.memo_cache import TemporalCache
+    c = TemporalCache(ttl_s=10.0, grace_s=5.0)
+    assert c.lookup("k")[0] == "cold"
+    c.clock = 0.0
+    c.put("k", 2)
+    c.clock = 9.9
+    assert c.lookup("k")[0] == "fresh"
+    c.clock = 10.0
+    st, a, age = c.lookup("k")
+    assert (st, a) == ("stale", 2) and abs(age - 10.0) < 1e-9
+    c.clock = 15.0
+    assert c.lookup("k")[0] == "expired"
+    c.clock = 12.0
+    c.refresh("k", 3)                                   # revalidasi: umur mulai ulang
+    c.clock = 13.0
+    assert c.lookup("k")[:2] == ("fresh", 3)
+    c2 = TemporalCache(ttl_s=5.0)                       # tanpa grace: tidak pernah stale
+    c2.put("k", 1)
+    c2.clock = 6.0
+    assert c2.lookup("k")[0] == "expired"
+
+
+def test_huge_ttl_equals_unlimited():
+    t0, _ = _run(policy_by_est, [QUANT_PRESETS["q0"]], scope="shared", ttl_s=None)
+    t1, _ = _run(policy_by_est, [QUANT_PRESETS["q0"]], scope="shared", ttl_s=1e12)
+    for c in ("chr", "raw_agree", "qoe", "total_stall_s", "switches"):
+        assert np.allclose(t0[c].fillna(-1), t1[c].fillna(-1)), c
+
+
+def test_shared_clock_runs_across_episodes_and_gap_expires():
+    """Shared dengan jeda kedatangan sangat besar + TTL pendek harus = perilaku scope episode (cache selalu basi di awal)."""
+    from v43.memo_eval import evaluate_memo_configs
+    q = QUANT_PRESETS["q0"]
+    def cfgs(scope, gap):
+        return [{"label": "m", "quant": q, "scope": scope, "ttl_s": 30.0, "grace_s": None, "capacity": None, "arrival_gap_s": gap}]
+    _, ep = evaluate_memo_configs("v43_pure_r1_s42@g6", cfgs("episode", 0.0), policy=policy_by_est, traces=synth_traces(), scenarios=SCEN)
+    _, sh_gap = evaluate_memo_configs("v43_pure_r1_s42@g6", cfgs("shared", 1e9), policy=policy_by_est, traces=synth_traces(), scenarios=SCEN)
+    _, sh_0 = evaluate_memo_configs("v43_pure_r1_s42@g6", cfgs("shared", 0.0), policy=policy_by_est, traces=synth_traces(), scenarios=SCEN)
+    a = ep[ep.quant == "Q0"].qoe.to_numpy()
+    assert np.allclose(a, sh_gap[sh_gap.quant == "Q0"].qoe.to_numpy())
+    assert sh_0[sh_0.quant == "Q0"].memo_hits.sum() >= ep[ep.quant == "Q0"].memo_hits.sum()
+
+
+def test_short_ttl_kills_hits_and_stale_recovers_them():
+    from v43.memo_eval import evaluate_memo_configs, age_table
+    q = QUANT_PRESETS["q0"]
+    def c(ttl, grace):
+        return [{"label": "m", "quant": q, "scope": "episode", "ttl_s": ttl, "grace_s": grace, "capacity": None, "arrival_gap_s": 0.0}]
+    _, unl = evaluate_memo_configs("v43_pure_r1_s42@g6", c(None, None), policy=policy_by_est, traces=synth_traces(), scenarios=SCEN)
+    _, short = evaluate_memo_configs("v43_pure_r1_s42@g6", c(2.0, None), policy=policy_by_est, traces=synth_traces(), scenarios=SCEN)
+    _, stale = evaluate_memo_configs("v43_pure_r1_s42@g6", c(2.0, float("inf")), policy=policy_by_est, traces=synth_traces(), scenarios=SCEN)
+    g = lambda e: e[e.quant == "Q0"]  # noqa: E731
+    assert g(short).memo_hits.sum() < 0.2 * g(unl).memo_hits.sum()      # TTL 2 dtk < interval keputusan ~5 dtk
+    assert g(short).memo_expired.sum() > 0 and g(short).memo_stale.sum() == 0
+    assert g(stale).memo_stale.sum() > 0
+    dec = g(stale)[["memo_hits", "memo_stale", "memo_expired", "memo_cold"]].sum().sum()
+    assert dec == g(stale).memo_decisions.sum()
+    assert not age_table(stale).empty
+
+
 if __name__ == "__main__":
     fails = 0
     for n, f in list(globals().items()):
